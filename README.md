@@ -14,8 +14,9 @@ menu-bar app and an optional cookie-protected LAN web panel.
 - **Unified single proxy port.** One TCP port serves HTTP and SOCKS5; the
   protocol is auto-detected per connection from the first byte (`0x05` →
   SOCKS5, otherwise HTTP). Default `127.0.0.1:8080`, bindable to `0.0.0.0`
-  for LAN/remote exposure. UDP ASSOCIATE / BIND are rejected — upstreams are
-  TCP-CONNECT only. Plain-HTTP (non-CONNECT) requests are served one per
+  for LAN/remote exposure. SOCKS5 BIND and UDP ASSOCIATE are accepted when the
+  routed-to upstream supports them, and answered `0x07` otherwise (see
+  [SOCKS5 BIND & UDP ASSOCIATE](#socks5-bind--udp-associate)). Plain-HTTP (non-CONNECT) requests are served one per
   client connection (`Connection: close`), so each is parsed, authenticated
   and routed on its own.
 - **Two ways to authenticate / route:**
@@ -142,6 +143,8 @@ piod run     [--data-dir=<path>] [--web-bind=<addr>] [--web-password=<s>]
 | `PIO_WEB_AUTH_HEADER` | Forward-auth identity header (alternative to `--web-auth-header`; default `Remote-Email`). |
 | `PIO_PROXY_BIND` | Force the proxy listener bind address (e.g. `0.0.0.0`); persisted back to the DB on boot. |
 | `PIO_PROXY_AUTOSTART` | `true`/`1` starts the proxy listener on boot. |
+| `PIO_UDP_PORT_RANGE` | UDP ports of the shared SOCKS5 UDP relay pool, e.g. `20000-20015` (keep it outside the OS ephemeral range). Unset: the mixed port's own number, on UDP. |
+| `PIO_UDP_ADVERTISE_HOST` | IP or hostname returned to clients as the UDP relay address. Unset: the address the client connected to. |
 
 ### Data directory & secrets
 
@@ -194,7 +197,80 @@ the daemon runs on.
   including `localhost`, RFC1918 services, and cloud metadata
   (`169.254.169.254`). Because it is reachable by anyone holding the universal
   proxy password, **distribute that password accordingly** (or rely on per-user
-  mapping only).
+  mapping only). The same applies to UDP: `default` relays SOCKS5 UDP from the
+  host as well. One consequence: a client running on the daemon's own host
+  that opens a UDP association can have it claimed by another client sending
+  to that relay port through `default` before the real client's first
+  datagram, because both appear to come from the same host. Don't rely on UDP
+  isolation between clients on the daemon host itself.
+
+## SOCKS5 BIND & UDP ASSOCIATE
+
+The listener accepts all three SOCKS5 commands. Whether a connection may use
+BIND or UDP ASSOCIATE depends on the upstream it routes to; if that upstream
+can't, the request is answered `0x07` (command not supported).
+
+| Upstream | BIND | UDP ASSOCIATE |
+| --- | --- | --- |
+| Webshare (synced) | no | no |
+| Manual `http` / `https` | no | no |
+| Manual `socks5` | if declared | if declared |
+| Built-in `default` | no | yes (relayed from the daemon's host) |
+
+A manual socks5 proxy's support is declared by its operator: the *Supported
+SOCKS5 commands* boxes in the web panel, or `udp_supported` / `bind_supported`
+on `POST` / `PATCH /api/v1/manual-proxies`. On `PATCH`, an omitted flag keeps
+its current value. Setting either on an http/https proxy is a `400`; switching a
+proxy to http/https clears both. `GET /api/v1/upstreams` and
+`/api/v1/manual-proxies` report the effective values.
+
+- **BIND** is passed through to the upstream. Its first reply names the address
+  the upstream listens on, for the client to hand to its peer; an unspecified
+  or private address there (servers often answer `0.0.0.0`) is replaced with
+  the upstream's own. The second reply (the peer's address) reaches the client
+  unchanged.
+- **UDP ASSOCIATE** is relayed through a small pool of shared UDP ports
+  (`PIO_UDP_PORT_RANGE`, by default just the mixed port's number), on the
+  interface the client connected to. Datagrams are routed by relay port plus
+  source address, and accepted only from the control connection's IP. How an
+  association learns its source decides how strong that routing is:
+  - **Declared** — the request's DST names the client's own IP and the port it
+    will send from (what RFC 1928 asks for). The association owns that exact
+    source at once, pool-wide, and one port serves any number of declared
+    associations. A newer association declaring the same source takes it over
+    and the older one ends. Two things address-based routing cannot tell
+    apart: datagrams the older owner left in flight on the same relay port
+    reach the newer one, and a client that reuses a port for a new association
+    *without* declaring it, while the old one is still open, has its datagrams
+    go to the old one. A declared association that receives nothing for 15 s
+    (most likely it declared a port it never sends from) is closed.
+  - **Undeclared** — any other DST: `0.0.0.0:0` or another placeholder (sing's
+    client sends `::`, or loopback, with port 0), or an address that is not the
+    client's own, such as a destination. The association locks onto its first valid
+    datagram's source (unless another association owns that source). Until
+    then no other undeclared association of that
+    client IP gets the same port, so the pool size bounds how many of one IP
+    may await their first datagram at once (a new one waits up to 5 s for a
+    free port, then fails); one that sends nothing for 15 s is closed. An
+    ended association's source is ignored for 60 s, so its leftover datagrams
+    are dropped rather than claimed. What remains: if a client's source port
+    changes mid-association (a NAT remapping it), or a new socket reuses the
+    port of an association whose control connection has not closed yet, while
+    another undeclared association of the same IP awaits its first datagram,
+    that association can claim the traffic — and send it out through its own
+    upstream. The guards also cost availability for clients that open many
+    short associations: a new association whose source port happens to be
+    one ended less than 60 s ago never gets its datagrams through, and is
+    closed after 15 s. Clients that must never cross identities, or that
+    churn associations, should declare.
+
+  The association ends when the client's TCP control connection closes, when
+  the upstream ends its own association, or when the upstream is edited,
+  remapped or deleted. Domain destinations are resolved by the socks5
+  upstream, or by the daemon's host for `default`. Fragmented datagrams
+  (`FRAG ≠ 0`) are dropped. The pool's ports stay bound while the listener
+  runs; pick a range outside the OS's ephemeral range (Linux:
+  `net.ipv4.ip_local_port_range`, by default 32768–60999).
 
 ## Subscription
 
@@ -265,6 +341,14 @@ clients (the Chrome extension, proxy auto-config) keep working off the
 `?password=` query auth. To run without tinyauth, drop `PIO_WEB_AUTH_MODE`
 (falling back to the `PIO_WEB_PASSWORD` challenge) and remove
 `default-tinyauth@kubernetescrd` from the `pio` Ingress.
+
+To offer SOCKS5 UDP, expose the relay ports over UDP on the proxy Service —
+the mixed port's number by default, or the (small) `PIO_UDP_PORT_RANGE` — and
+set `PIO_UDP_ADVERTISE_HOST` to the address clients
+reach (the LoadBalancer IP) — the pod's own address is what the daemon would
+advertise otherwise. `externalTrafficPolicy: Local` matters here too: the relay
+only accepts datagrams from the control connection's client IP, which SNAT
+would rewrite.
 
 ## Development
 

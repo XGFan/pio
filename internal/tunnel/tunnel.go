@@ -297,6 +297,38 @@ func (m *Manager) finishHTTPConnect(ctx context.Context, conn net.Conn, upstream
 // sub-negotiate, then CONNECT with ATYP=domain so the upstream resolves.
 // target must be "host:port" (verbatim from the listener).
 func (m *Manager) dialViaSOCKS5(ctx context.Context, upstream *model.UpstreamProxy, upstreamPassword, target string) (net.Conn, error) {
+	addr, err := socks5DomainAddr(target)
+	if err != nil {
+		return nil, err
+	}
+	conn, err := m.socks5Open(ctx, upstream, upstreamPassword)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := conn.Write(append([]byte{0x05, socks5CmdConnect, 0x00}, addr...)); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("%w: socks5 connect write: %v", ErrUpstreamDial, err)
+	}
+	// BND.ADDR is drained but unused: the bridge must start at a clean offset.
+	if _, err := readSOCKS5Reply(conn, "connect"); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return conn, nil
+}
+
+// SOCKS5 request commands sent to an upstream.
+const (
+	socks5CmdConnect byte = 0x01
+	socks5CmdBind    byte = 0x02
+	socks5CmdUDP     byte = 0x03
+)
+
+// socks5Open dials a socks5 upstream and completes method negotiation plus the
+// optional RFC 1929 sub-negotiation. The returned conn still carries the
+// handshake deadline; the caller clears it once its request is answered.
+func (m *Manager) socks5Open(ctx context.Context, upstream *model.UpstreamProxy, upstreamPassword string) (net.Conn, error) {
 	addr := net.JoinHostPort(upstream.Host, strconv.Itoa(upstream.Port))
 	conn, err := m.dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
@@ -367,78 +399,82 @@ func (m *Manager) dialViaSOCKS5(ctx context.Context, upstream *model.UpstreamPro
 			return nil, fmt.Errorf("%w: socks5 server denied credentials", ErrUpstreamAuth)
 		}
 	}
+	return conn, nil
+}
 
-	// CONNECT request: VER=5, CMD=1, RSV=0, ATYP=domain, LEN, NAME, PORT.
+// socks5DomainAddr encodes target ("host:port") as ATYP=domain + DST.ADDR +
+// DST.PORT. Always the domain form, even for IP literals, so the upstream does
+// any resolving.
+func socks5DomainAddr(target string) ([]byte, error) {
 	host, portStr, err := net.SplitHostPort(target)
 	if err != nil {
-		_ = conn.Close()
 		return nil, fmt.Errorf("%w: socks5 target %q: %v", ErrUpstreamDial, target, err)
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port <= 0 || port > 65535 {
-		_ = conn.Close()
 		return nil, fmt.Errorf("%w: socks5 bad port %q", ErrUpstreamDial, portStr)
 	}
 	// Validate host length BEFORE we use it for the cap arithmetic.
 	if len(host) > 255 {
-		_ = conn.Close()
 		return nil, fmt.Errorf("%w: socks5 host too long", ErrUpstreamDial)
 	}
-	req := make([]byte, 0, 7+len(host))
-	req = append(req, 0x05, 0x01, 0x00, 0x03, byte(len(host)))
-	req = append(req, []byte(host)...)
-	var portBytes [2]byte
-	binary.BigEndian.PutUint16(portBytes[:], uint16(port))
-	req = append(req, portBytes[:]...)
-	if _, err := conn.Write(req); err != nil {
-		_ = conn.Close()
-		return nil, fmt.Errorf("%w: socks5 connect write: %v", ErrUpstreamDial, err)
-	}
+	out := make([]byte, 0, 4+len(host))
+	out = append(out, 0x03, byte(len(host)))
+	out = append(out, []byte(host)...)
+	return binary.BigEndian.AppendUint16(out, uint16(port)), nil
+}
 
-	// Reply: VER, REP, RSV, ATYP, BND.ADDR, BND.PORT — variable length.
+// socks5Reply is one parsed upstream reply. Raw is the reply exactly as
+// received, for relaying to a client verbatim (BIND).
+type socks5Reply struct {
+	Raw  []byte
+	Host string // BND.ADDR: an IP literal or a domain name
+	Port int
+}
+
+// readSOCKS5Reply reads [VER, REP, RSV, ATYP, BND.ADDR, BND.PORT] and fails
+// unless REP is 0x00. op names the request in error messages.
+func readSOCKS5Reply(conn net.Conn, op string) (*socks5Reply, error) {
 	head := make([]byte, 4)
 	if _, err := io.ReadFull(conn, head); err != nil {
-		_ = conn.Close()
 		return nil, fmt.Errorf("%w: socks5 reply head: %v", ErrUpstreamDial, err)
 	}
 	if head[0] != 0x05 {
-		_ = conn.Close()
 		return nil, fmt.Errorf("%w: socks5 reply ver %#x", ErrUpstreamDial, head[0])
 	}
 	if head[1] != 0x00 {
-		_ = conn.Close()
-		return nil, fmt.Errorf("%w: socks5 connect failed (rep=%#x)", ErrUpstreamDial, head[1])
+		return nil, fmt.Errorf("%w: socks5 %s failed (rep=%#x)", ErrUpstreamDial, op, head[1])
 	}
-	// Consume BND.ADDR per ATYP, then 2-byte port — we don't use these
-	// values but must drain them so the bridge starts at a clean offset.
+	var addrLen int
 	switch head[3] {
 	case 0x01:
-		if _, err := io.ReadFull(conn, make([]byte, 4+2)); err != nil {
-			_ = conn.Close()
-			return nil, fmt.Errorf("%w: socks5 reply ipv4: %v", ErrUpstreamDial, err)
-		}
+		addrLen = 4
 	case 0x04:
-		if _, err := io.ReadFull(conn, make([]byte, 16+2)); err != nil {
-			_ = conn.Close()
-			return nil, fmt.Errorf("%w: socks5 reply ipv6: %v", ErrUpstreamDial, err)
-		}
+		addrLen = 16
 	case 0x03:
 		lb := make([]byte, 1)
 		if _, err := io.ReadFull(conn, lb); err != nil {
-			_ = conn.Close()
 			return nil, fmt.Errorf("%w: socks5 reply domain len: %v", ErrUpstreamDial, err)
 		}
-		if _, err := io.ReadFull(conn, make([]byte, int(lb[0])+2)); err != nil {
-			_ = conn.Close()
-			return nil, fmt.Errorf("%w: socks5 reply domain: %v", ErrUpstreamDial, err)
-		}
+		head = append(head, lb[0])
+		addrLen = int(lb[0])
 	default:
-		_ = conn.Close()
 		return nil, fmt.Errorf("%w: socks5 reply atyp %#x", ErrUpstreamDial, head[3])
 	}
-
-	_ = conn.SetDeadline(time.Time{})
-	return conn, nil
+	rest := make([]byte, addrLen+2)
+	if _, err := io.ReadFull(conn, rest); err != nil {
+		return nil, fmt.Errorf("%w: socks5 reply addr: %v", ErrUpstreamDial, err)
+	}
+	r := &socks5Reply{
+		Raw:  append(head, rest...),
+		Port: int(binary.BigEndian.Uint16(rest[addrLen:])),
+	}
+	if head[3] == 0x03 {
+		r.Host = string(rest[:addrLen])
+	} else {
+		r.Host = net.IP(rest[:addrLen]).String()
+	}
+	return r, nil
 }
 
 // Bridge copies bytes in both directions between clientConn and

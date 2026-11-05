@@ -16,6 +16,7 @@ import (
 
 	"github.com/guofan/pio/internal/api"
 	"github.com/guofan/pio/internal/auth"
+	"github.com/guofan/pio/internal/listener"
 	"github.com/guofan/pio/internal/registry"
 	"github.com/guofan/pio/internal/repo"
 	"github.com/guofan/pio/internal/routing"
@@ -97,6 +98,18 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 		fmt.Fprintf(deps.Stderr, "settings persist: %v\n", err)
 		return 1
 	}
+	// SOCKS5 UDP ASSOCIATE relay sockets: env-only, like the other
+	// declarative-deploy knobs, since they only matter where ports are mapped.
+	udpCfg := listener.UDPConfig{AdvertiseHost: os.Getenv("PIO_UDP_ADVERTISE_HOST")}
+	udpCfg.PortMin, udpCfg.PortMax, err = listener.ParseUDPPortRange(os.Getenv("PIO_UDP_PORT_RANGE"))
+	if err != nil {
+		fmt.Fprintf(deps.Stderr, "PIO_UDP_PORT_RANGE: %v\n", err)
+		return 2
+	}
+	if err := listener.ValidateAdvertiseHost(udpCfg.AdvertiseHost); err != nil {
+		fmt.Fprintf(deps.Stderr, "PIO_UDP_ADVERTISE_HOST: %v\n", err)
+		return 2
+	}
 	// Seed the built-in "default" upstream before hydration so it is always
 	// routable and is a valid FK target for local_users.upstream_proxy_id.
 	if err := repo.EnsureDefaultUpstream(ctx, db); err != nil {
@@ -127,7 +140,7 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 	// Start; explicit Start/Stop endpoints flip running state. Daemon doesn't
 	// bind here — startBound below uses runCtx so the Serve goroutines can be
 	// cancelled by daemon shutdown.
-	lset := &listenerSet{mgr: mgr, reg: reg, denyList: denyList}
+	lset := &listenerSet{mgr: mgr, reg: reg, denyList: denyList, udp: udpCfg}
 
 	syncSvc := syncpkg.NewService(db, masterKey, syncpkg.DefaultFetcherFactory)
 

@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"github.com/guofan/pio/internal/auth"
+	"github.com/guofan/pio/internal/model"
 	"github.com/guofan/pio/internal/registry"
+	"github.com/guofan/pio/internal/repo"
 	"github.com/guofan/pio/internal/tunnel"
 )
 
@@ -26,12 +28,9 @@ const (
 	methodUserPwd  byte = 0x02
 	methodNoAccept byte = 0xff
 
-	cmdConnect byte = 0x01
-	// cmdBind (0x02) and cmdUDPAssociate (0x03) are intentionally not
-	// named here: the listener rejects every non-CONNECT command with
-	// reply 0x07, so the values appear only via the "cmd != cmdConnect"
-	// guard. Tests reference them by literal value, which is fine for
-	// the cross-package boundary.
+	cmdConnect      byte = 0x01
+	cmdBind         byte = 0x02
+	cmdUDPAssociate byte = 0x03
 
 	atypIPv4   byte = 0x01
 	atypDomain byte = 0x03
@@ -55,7 +54,13 @@ type SOCKS5Proxy struct {
 	deny     *auth.DenyList
 	log      *slog.Logger
 	ln       net.Listener
+	udp      UDPConfig
+	hub      udpHub
 }
+
+// SetUDPConfig sets how UDP ASSOCIATE relay sockets are bound and advertised.
+// Call before Serve.
+func (p *SOCKS5Proxy) SetUDPConfig(c UDPConfig) { p.udp = c }
 
 // NewSOCKS5Proxy returns an unbound proxy. reg + deny may be nil; when
 // deny is non-nil, 10 auth failures within 60s from one client IP lead
@@ -93,6 +98,7 @@ func (p *SOCKS5Proxy) Serve(ctx context.Context) error {
 	if p.ln == nil {
 		return fmt.Errorf("socks5 proxy: Serve called before Bind")
 	}
+	defer p.hub.close() // runs after the handlers below have returned
 	stopped := make(chan struct{})
 	defer close(stopped)
 	go func() {
@@ -201,9 +207,18 @@ func (p *SOCKS5Proxy) handleConn(ctx context.Context, conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
-	if cmd != cmdConnect {
-		// BIND (0x02) and UDP ASSOCIATE (0x03) explicitly rejected per
-		// .omc/plans/webshare-v4.1.md §5.2.
+	// BIND and UDP ASSOCIATE are accepted nominally: whether this connection
+	// may use them depends on the upstream it routes to, which is known by now.
+	supported := false
+	switch cmd {
+	case cmdConnect:
+		supported = true
+	case cmdBind:
+		supported = repo.SupportsBind(upstream)
+	case cmdUDPAssociate:
+		supported = repo.SupportsUDP(upstream)
+	}
+	if !supported {
 		writeReply(conn, repCommandNotSupported)
 		_ = conn.Close()
 		return
@@ -221,18 +236,22 @@ func (p *SOCKS5Proxy) handleConn(ctx context.Context, conn net.Conn) {
 	}
 	_ = conn.SetReadDeadline(time.Time{}) // handshake done; the tunnel has no deadline
 
-	// 4. Dial upstream via HTTP CONNECT. Target is passed VERBATIM —
-	// for ATYP=0x03 (domain), we never resolve it locally. That's the
-	// invariant that keeps geo-routing honest.
 	connCtx, cancelConn := context.WithCancel(cg.Context())
 	defer cancelConn()
 
 	if p.reg != nil {
+		proto := "socks5"
+		switch cmd {
+		case cmdBind:
+			proto = "socks5-bind"
+		case cmdUDPAssociate:
+			proto = "socks5-udp"
+		}
 		ac := &registry.ActiveConnection{
 			Username:   username,
 			UpstreamID: upstream.ID,
 			ClientAddr: conn.RemoteAddr().String(),
-			Protocol:   "socks5",
+			Protocol:   proto,
 			Target:     target,
 			AcceptedAt: time.Now(),
 			CancelFunc: cancelConn,
@@ -241,6 +260,18 @@ func (p *SOCKS5Proxy) handleConn(ctx context.Context, conn net.Conn) {
 		defer p.reg.Deregister(connID)
 	}
 
+	switch cmd {
+	case cmdBind:
+		p.handleBind(connCtx, conn, upstream, upstreamPwd, target)
+		return
+	case cmdUDPAssociate:
+		p.handleUDPAssociate(connCtx, conn, upstream, upstreamPwd, target)
+		return
+	}
+
+	// 4. Dial upstream. Target is passed VERBATIM — for ATYP=0x03 (domain),
+	// we never resolve it locally. That's the invariant that keeps
+	// geo-routing honest.
 	upConn, err := p.mgr.DialUpstream(connCtx, upstream, upstreamPwd, target)
 	if err != nil {
 		writeReply(conn, repGeneralFailure)
@@ -257,6 +288,26 @@ func (p *SOCKS5Proxy) handleConn(ctx context.Context, conn net.Conn) {
 	}
 
 	_, _, _ = tunnel.Bridge(connCtx, conn, upConn)
+}
+
+// handleBind relays a BIND through the upstream. The upstream's first reply
+// (its listening address, which the client passes to its peer) is forwarded
+// verbatim; the second reply, sent when the peer connects, and everything after
+// it are plain bytes on the upstream conn, so Bridge carries them.
+func (p *SOCKS5Proxy) handleBind(ctx context.Context, conn net.Conn, upstream *model.UpstreamProxy, upstreamPwd, target string) {
+	upConn, first, err := p.mgr.BindUpstream(ctx, upstream, upstreamPwd, target)
+	if err != nil {
+		writeReply(conn, repGeneralFailure)
+		_ = conn.Close()
+		p.log.Warn("socks5 bind failed", "target", target, "err", err)
+		return
+	}
+	if _, err := conn.Write(first); err != nil {
+		_ = upConn.Close()
+		_ = conn.Close()
+		return
+	}
+	_, _, _ = tunnel.Bridge(ctx, conn, upConn)
 }
 
 // readRFC1929 parses [VER=1, ULEN, UNAME, PLEN, PASSWD] from the client.

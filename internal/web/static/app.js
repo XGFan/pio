@@ -140,7 +140,10 @@ function renderManualProxiesTable() {
     el('tr', {},
       el('td', {}, p.manual_name || p.display_name),
       el('td', { class: 'mono' }, `${p.host}:${p.port}`),
-      el('td', {}, el('span', { class: 'proto-pill' }, (p.protocol || '').toUpperCase())),
+      el('td', {},
+        el('span', { class: 'proto-pill' }, (p.protocol || '').toUpperCase()),
+        capabilityText(p) ? el('span', { class: 'muted', style: 'margin-left:6px;font-size:12px' }, capabilityText(p)) : null,
+      ),
       el('td', {}, p.username || el('span', { class: 'muted' }, '—')),
       el('td', {}, latencyCell(p.last_latency_ms)),
       el('td', { class: 'actions' },
@@ -163,6 +166,12 @@ function renderManualProxiesTable() {
     )),
     tbody,
   );
+}
+
+// capabilityText lists the extra SOCKS5 commands an upstream supports, e.g.
+// "UDP · BIND"; empty when it only does CONNECT.
+function capabilityText(p) {
+  return [p.udp_supported && 'UDP', p.bind_supported && 'BIND'].filter(Boolean).join(' · ');
 }
 
 async function deleteManualProxy(p) {
@@ -232,6 +241,22 @@ function openManualProxyModal(existing) {
     { value: 'https', label: 'HTTPS' },
     { value: 'socks5', label: 'SOCKS5' },
   ], isEdit ? existing.protocol : 'http');
+  // Only a socks5 upstream can relay UDP or accept BIND; for http/https the
+  // boxes are cleared and locked, matching what the daemon enforces.
+  const udpBox = inputEl({ type: 'checkbox', checked: isEdit && existing.udp_supported ? '' : null });
+  const bindBox = inputEl({ type: 'checkbox', checked: isEdit && existing.bind_supported ? '' : null });
+  const udpLabel = el('label', { class: 'checkbox-row' }, udpBox, 'UDP ASSOCIATE');
+  const bindLabel = el('label', { class: 'checkbox-row' }, bindBox, 'BIND');
+  const syncCapabilityBoxes = () => {
+    const socks = protocolSelect.value === 'socks5';
+    for (const [box, label] of [[udpBox, udpLabel], [bindBox, bindLabel]]) {
+      box.disabled = !socks;
+      if (!socks) box.checked = false;
+      label.classList.toggle('disabled', !socks);
+    }
+  };
+  protocolSelect.addEventListener('change', syncCapabilityBoxes);
+  syncCapabilityBoxes();
   const usernameInput = inputEl({ value: isEdit ? (existing.username || '') : '' });
   const passwordInput = inputEl({
     type: 'password',
@@ -256,6 +281,7 @@ function openManualProxyModal(existing) {
     hostInput.value = p.host;
     portInput.value = String(p.port);
     protocolSelect.value = p.protocol;
+    syncCapabilityBoxes();
     usernameInput.value = p.username;
     passwordInput.value = p.password;
     // Only seed the name when the operator hasn't typed one — never clobber it.
@@ -291,6 +317,8 @@ function openManualProxyModal(existing) {
       protocol: protocolSelect.value,
       username: usernameInput.value,
       password: passwordInput.value,
+      udp_supported: udpBox.checked,
+      bind_supported: bindBox.checked,
     };
     if (!payload.name) return showErr('Name is required');
     if (!payload.host) return showErr('Host is required');
@@ -331,6 +359,10 @@ function openManualProxyModal(existing) {
         ),
         el('div', { class: 'field' }, el('label', {}, 'Username (optional)'), usernameInput),
         el('div', { class: 'field' }, el('label', {}, 'Password (optional)'), passwordInput),
+        el('div', { class: 'field' },
+          el('label', {}, 'Supported SOCKS5 commands', infoTip('What this upstream itself supports. Clients routed to it may use these; others get "command not supported". SOCKS5 only.')),
+          el('div', { style: 'display:flex;gap:16px' }, udpLabel, bindLabel),
+        ),
         errEl,
         el('div', { class: 'buttons' },
           el('button', { onclick: close }, 'Cancel'),

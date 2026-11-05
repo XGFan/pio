@@ -25,6 +25,7 @@ type listenerSet struct {
 	mgr      *tunnel.Manager
 	reg      *registry.ConnectionRegistry
 	denyList *auth.DenyList
+	udp      listener.UDPConfig
 
 	// running is true iff proxy is bound and has a Serve goroutine alive.
 	running bool
@@ -48,7 +49,7 @@ func (l *listenerSet) Start(ctx context.Context, bind string, port int) error {
 		return fmt.Errorf("listenerSet: already running on a different address; stop the proxy first")
 	}
 
-	p, err := bindOne(l.mgr, l.reg, l.denyList, bind, port)
+	p, err := bindOne(l.mgr, l.reg, l.denyList, l.udp, bind, port)
 	if err != nil {
 		return err
 	}
@@ -103,9 +104,10 @@ func (l *listenerSet) spawnServeLocked(ctx context.Context) {
 // bindOne constructs and Bind()s a unified listener. On failure the socket is
 // not leaked (Bind closes nothing it didn't open).
 func bindOne(mgr *tunnel.Manager, reg *registry.ConnectionRegistry, denyList *auth.DenyList,
-	bind string, port int,
+	udp listener.UDPConfig, bind string, port int,
 ) (*listener.UnifiedProxy, error) {
 	p := listener.NewUnifiedProxy(fmt.Sprintf("%s:%d", bind, port), mgr, reg, denyList, nil)
+	p.SetUDPConfig(udp)
 	if err := p.Bind(); err != nil {
 		return nil, fmt.Errorf("proxy listener bind %s:%d: %w", bind, port, err)
 	}

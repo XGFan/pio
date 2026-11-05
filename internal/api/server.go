@@ -312,6 +312,11 @@ type upstreamDTO struct {
 	// >=0 milliseconds otherwise. LastLatencyAt is the probe time.
 	LastLatencyMS *int       `json:"last_latency_ms,omitempty"`
 	LastLatencyAt *time.Time `json:"last_latency_at,omitempty"`
+	// UDPSupported / BindSupported are the EFFECTIVE SOCKS5 capabilities — the
+	// rule in repo.SupportsUDP / SupportsBind, not the raw columns — so the
+	// built-in default upstream reports UDP support too.
+	UDPSupported  bool `json:"udp_supported"`
+	BindSupported bool `json:"bind_supported"`
 }
 
 func toUpstreamDTO(u model.UpstreamProxy) upstreamDTO {
@@ -321,6 +326,7 @@ func toUpstreamDTO(u model.UpstreamProxy) upstreamDTO {
 		Protocol: u.Protocol, DisplayName: u.DisplayName, CountryCode: u.CountryCode,
 		CityName: u.CityName, RecentlyFailing: u.RecentlyFailing,
 		LastSeenAt: u.LastSeenAt, LastLatencyMS: u.LastLatencyMS, LastLatencyAt: u.LastLatencyAt,
+		UDPSupported: repo.SupportsUDP(&u), BindSupported: repo.SupportsBind(&u),
 	}
 }
 
@@ -351,6 +357,10 @@ type manualProxyInput struct {
 	Protocol string `json:"protocol"`
 	Username string `json:"username"`
 	Password string `json:"password"`
+	// Omitted on PATCH = keep the current value (clients that predate the
+	// flags, e.g. the macOS app, must not silently clear them).
+	UDPSupported  *bool `json:"udp_supported"`
+	BindSupported *bool `json:"bind_supported"`
 }
 
 func (s *Server) listManualProxies(w http.ResponseWriter, r *http.Request) {
@@ -375,6 +385,7 @@ func (s *Server) addManualProxy(w http.ResponseWriter, r *http.Request) {
 	id, err := repo.InsertManualProxy(r.Context(), s.deps.DB, s.deps.MasterKey, repo.ManualProxyInput{
 		Name: in.Name, Host: in.Host, Port: in.Port, Protocol: in.Protocol,
 		Username: in.Username, Password: in.Password,
+		UDPSupported: in.UDPSupported, BindSupported: in.BindSupported,
 	})
 	if err != nil {
 		if errors.Is(err, repo.ErrManualNameInUse) {
@@ -409,6 +420,7 @@ func (s *Server) patchManualProxy(w http.ResponseWriter, r *http.Request) {
 	err := repo.UpdateManualProxy(r.Context(), s.deps.DB, s.deps.MasterKey, id, repo.ManualProxyInput{
 		Name: in.Name, Host: in.Host, Port: in.Port, Protocol: in.Protocol,
 		Username: in.Username, Password: in.Password,
+		UDPSupported: in.UDPSupported, BindSupported: in.BindSupported,
 	})
 	if err != nil {
 		if errors.Is(err, repo.ErrManualNameInUse) {

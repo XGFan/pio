@@ -122,9 +122,9 @@ func TestUnified_BothProtocolsOnOnePort(t *testing.T) {
 	}
 }
 
-// TestUnified_UDPAssociateRejected confirms requirement 3: upstreams don't do
-// UDP, so a SOCKS5 UDP ASSOCIATE over the unified port is refused with reply
-// 0x07 (command not supported).
+// TestUnified_UDPAssociateRejected confirms a SOCKS5 UDP ASSOCIATE routed to
+// an upstream without UDP (here a webshare HTTP proxy) is refused over the
+// unified port with reply 0x07 (command not supported).
 func TestUnified_UDPAssociateRejected(t *testing.T) {
 	s := newUnifiedScenario(t)
 	conn := negotiateAndAuth(t, s.proxyAddr, scenLocalUser, scenLocalPwd)

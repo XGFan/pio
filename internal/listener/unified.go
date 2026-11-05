@@ -70,6 +70,10 @@ func NewUnifiedProxy(bindAddr string, mgr *tunnel.Manager, reg *registry.Connect
 	}
 }
 
+// SetUDPConfig sets how SOCKS5 UDP ASSOCIATE relay sockets are bound and
+// advertised. Call before Serve.
+func (p *UnifiedProxy) SetUDPConfig(c UDPConfig) { p.socksH.SetUDPConfig(c) }
+
 // Bind opens the TCP listener but does not start accepting.
 func (p *UnifiedProxy) Bind() error {
 	if p.ln != nil {
@@ -96,6 +100,7 @@ func (p *UnifiedProxy) Serve(ctx context.Context) error {
 	if p.ln == nil {
 		return fmt.Errorf("unified proxy: Serve called before Bind")
 	}
+	defer p.socksH.hub.close() // runs after the handlers below have returned
 	stopped := make(chan struct{})
 	defer close(stopped)
 	go func() {

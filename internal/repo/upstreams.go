@@ -60,7 +60,7 @@ type ResolvedUpstream struct {
 const upstreamSelectCols = `id, source, source_api_key_id, manual_name, host, port, username,
 	encrypted_password, protocol, display_name, country_code, city_name,
 	recently_failing, recent_failure_count, recent_failure_since, last_seen_at,
-	last_latency_ms, last_latency_at`
+	last_latency_ms, last_latency_at, udp_supported, bind_supported`
 
 // scanUpstream fills u from a row that selected upstreamSelectCols.
 func scanUpstream(row interface {
@@ -74,7 +74,7 @@ func scanUpstream(row interface {
 		&u.ID, &u.Source, &srcKey, &u.ManualName, &u.Host, &u.Port, &u.Username,
 		&encPwd, &u.Protocol, &u.DisplayName, &u.CountryCode, &u.CityName,
 		&u.RecentlyFailing, &u.RecentFailureCount, &since, &u.LastSeenAt,
-		&latencyMS, &latencyAt,
+		&latencyMS, &latencyAt, &u.UDPSupported, &u.BindSupported,
 	)
 	if err != nil {
 		return nil, err
@@ -385,6 +385,10 @@ type ManualProxyInput struct {
 	Protocol string // ProtocolHTTP / HTTPS / SOCKS5
 	Username string
 	Password string
+	// UDPSupported / BindSupported: nil on Update means "keep the current
+	// value"; nil on Insert means false. Only socks5 may set them true.
+	UDPSupported  *bool
+	BindSupported *bool
 }
 
 // validate enforces the field-shape rules the DB schema can't.
@@ -411,8 +415,15 @@ func (in ManualProxyInput) validate() error {
 	if in.Password != "" && in.Username == "" {
 		return fmt.Errorf("%w: password requires a username", ErrInvalidManualProxy)
 	}
+	// HTTP CONNECT carries one outbound TCP stream and nothing else, so an
+	// http/https upstream can never relay UDP or accept an inbound connection.
+	if in.Protocol != ProtocolSOCKS5 && (isTrue(in.UDPSupported) || isTrue(in.BindSupported)) {
+		return fmt.Errorf("%w: udp/bind support requires protocol socks5", ErrInvalidManualProxy)
+	}
 	return nil
 }
+
+func isTrue(b *bool) bool { return b != nil && *b }
 
 // newManualID returns a fresh 16-hex random identifier. crypto/rand never
 // errors in practice; the surrounding fallback is belt-and-braces.
@@ -451,9 +462,10 @@ func InsertManualProxy(ctx context.Context, db *sql.DB, masterKey []byte, in Man
 		INSERT INTO upstream_proxies
 			(id, source, source_api_key_id, manual_name, host, port, username,
 			 encrypted_password, protocol, display_name, country_code, city_name,
-			 last_seen_at)
-		VALUES (?, 'manual', NULL, ?, ?, ?, ?, ?, ?, ?, '', '', ?)
-	`, id, in.Name, in.Host, in.Port, in.Username, enc, in.Protocol, in.Name, now)
+			 last_seen_at, udp_supported, bind_supported)
+		VALUES (?, 'manual', NULL, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?, ?)
+	`, id, in.Name, in.Host, in.Port, in.Username, enc, in.Protocol, in.Name, now,
+		isTrue(in.UDPSupported), isTrue(in.BindSupported))
 	if err != nil {
 		if isUniqueViolation(err) {
 			return "", ErrManualNameInUse
@@ -479,6 +491,19 @@ func UpdateManualProxy(ctx context.Context, db *sql.DB, masterKey []byte, id str
 	if cur.Source != SourceManual {
 		return ErrUpstreamNotManual
 	}
+	udp, bind := cur.UDPSupported, cur.BindSupported
+	if in.UDPSupported != nil {
+		udp = *in.UDPSupported
+	}
+	if in.BindSupported != nil {
+		bind = *in.BindSupported
+	}
+	// A kept flag still has to agree with the (possibly new) protocol: moving a
+	// socks5 row to http without touching the flags clears them rather than
+	// failing, since the old values describe a protocol the row no longer uses.
+	if in.Protocol != ProtocolSOCKS5 {
+		udp, bind = false, false
+	}
 
 	enc := cur.EncryptedPassword
 	if enc == nil {
@@ -496,9 +521,10 @@ func UpdateManualProxy(ctx context.Context, db *sql.DB, masterKey []byte, id str
 	_, err = db.ExecContext(ctx, `
 		UPDATE upstream_proxies
 		   SET manual_name = ?, host = ?, port = ?, username = ?,
-		       encrypted_password = ?, protocol = ?, display_name = ?
+		       encrypted_password = ?, protocol = ?, display_name = ?,
+		       udp_supported = ?, bind_supported = ?
 		 WHERE id = ? AND source = 'manual'
-	`, in.Name, in.Host, in.Port, in.Username, enc, in.Protocol, in.Name, id)
+	`, in.Name, in.Host, in.Port, in.Username, enc, in.Protocol, in.Name, udp, bind, id)
 	if err != nil {
 		if isUniqueViolation(err) {
 			return ErrManualNameInUse
@@ -557,4 +583,26 @@ func isUniqueViolation(err error) bool {
 		return false
 	}
 	return strings.Contains(msg, "manual_name")
+}
+
+// SupportsUDP reports whether connections routed to u may use SOCKS5 UDP
+// ASSOCIATE. The built-in default upstream relays UDP itself from the host
+// network; a manual socks5 upstream does when its operator declared it; webshare
+// and http/https upstreams never do (HTTP CONNECT carries a single TCP stream).
+func SupportsUDP(u *model.UpstreamProxy) bool {
+	switch u.Source {
+	case SourceDefault:
+		return true
+	case SourceManual:
+		return u.Protocol == ProtocolSOCKS5 && u.UDPSupported
+	}
+	return false
+}
+
+// SupportsBind reports whether connections routed to u may use SOCKS5 BIND.
+// Only a manual socks5 upstream declared to support it qualifies: the default
+// upstream would have to open listening ports on the daemon's host, which it
+// deliberately does not.
+func SupportsBind(u *model.UpstreamProxy) bool {
+	return u.Source == SourceManual && u.Protocol == ProtocolSOCKS5 && u.BindSupported
 }

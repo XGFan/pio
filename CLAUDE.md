@@ -38,7 +38,8 @@ PIO_WEB_PASSWORD=secret ./piod run --data-dir ./data --web-bind 0.0.0.0:9090   #
 ```
 Subcommands: `version`, `add-key --label --key`, `sync --key-id`, `run`. Env overrides
 for declarative deploys: `PIO_WEB_PASSWORD`, `PIO_PROXY_BIND`, `PIO_PROXY_AUTOSTART`
-(applied in `run.go`, persisted back to the DB on boot).
+(applied in `run.go`, persisted back to the DB on boot), plus env-only
+`PIO_UDP_PORT_RANGE` / `PIO_UDP_ADVERTISE_HOST` for the SOCKS5 UDP relay.
 
 ## Architecture
 
@@ -59,7 +60,10 @@ Package map (`internal/`):
   `api.Deps` callbacks that close over `routing.Core` + `registry`).
 - `listener` — `unified.go` accepts a conn, reads ONE byte (`0x05` → SOCKS5, else
   HTTP), replays it via `prefixConn`, dispatches to `socks5.go`/`http_proxy.go`
-  per-connection handlers. UDP ASSOCIATE / BIND are rejected (TCP CONNECT only).
+  per-connection handlers. BIND / UDP ASSOCIATE are accepted only when the routed
+  upstream supports them (`repo.SupportsBind` / `SupportsUDP`), else reply 0x07;
+  `socks5_udp.go` runs the UDP relay: a few shared ports, datagrams routed by
+  (relay port, source address); see its comment for why the pending rule is safe.
 - `tunnel` — `Acquire` resolves creds against the snapshot; `DialUpstream` dispatches
   the built-in `default` upstream (on Source) to a straight host-network dial, else
   on protocol (http/https-CONNECT, socks5); `Bridge` does the duplex copy.

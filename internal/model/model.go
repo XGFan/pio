@@ -47,6 +47,11 @@ type UpstreamProxy struct {
 	// LastLatencyAt is when that probe ran. Display-only; routing ignores them.
 	LastLatencyMS *int
 	LastLatencyAt *time.Time
+	// UDPSupported / BindSupported declare whether the upstream accepts SOCKS5
+	// UDP ASSOCIATE / BIND. Only manual socks5 rows set them; see
+	// repo.SupportsUDP / SupportsBind for the effective rule.
+	UDPSupported  bool
+	BindSupported bool
 }
 
 // LocalUser is one (username, password) credential pair the daemon
