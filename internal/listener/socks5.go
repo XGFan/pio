@@ -25,6 +25,7 @@ const (
 	socksVer       byte = 0x05
 	authVerUserPwd byte = 0x01
 
+	methodNoAuth   byte = 0x00
 	methodUserPwd  byte = 0x02
 	methodNoAccept byte = 0xff
 
@@ -56,6 +57,9 @@ type SOCKS5Proxy struct {
 	ln       net.Listener
 	udp      UDPConfig
 	hub      udpHub
+	// bound, when set, is the local user every connection is served as: the
+	// client may skip authentication (see UnifiedProxy.SetBoundUser).
+	bound string
 }
 
 // SetUDPConfig sets how UDP ASSOCIATE relay sockets are bound and advertised.
@@ -147,7 +151,7 @@ func (p *SOCKS5Proxy) handleConn(ctx context.Context, conn net.Conn) {
 	// cut off instead of pinning the goroutine.
 	_ = conn.SetReadDeadline(time.Now().Add(handshakeTimeout))
 
-	// 1. Negotiation: read [VER, NMETHODS, METHODS...] and pick user/pass.
+	// 1. Negotiation: read [VER, NMETHODS, METHODS...]; authenticate picks the method.
 	hdr := make([]byte, 2)
 	if _, err := io.ReadFull(conn, hdr); err != nil {
 		_ = conn.Close()
@@ -162,39 +166,8 @@ func (p *SOCKS5Proxy) handleConn(ctx context.Context, conn net.Conn) {
 		_ = conn.Close()
 		return
 	}
-	if !containsByte(methods, methodUserPwd) {
-		_, _ = conn.Write([]byte{socksVer, methodNoAccept})
-		_ = conn.Close()
-		return
-	}
-	if _, err := conn.Write([]byte{socksVer, methodUserPwd}); err != nil {
-		_ = conn.Close()
-		return
-	}
-
-	// 2. RFC 1929 sub-negotiation: [VER=1, ULEN, UNAME, PLEN, PASSWD] →
-	// [VER=1, STATUS]. STATUS 0x00 = success; non-zero closes the conn.
-	username, password, ok := readRFC1929(conn)
+	username, route, ok := p.authenticate(ctx, conn, methods)
 	if !ok {
-		_, _ = conn.Write([]byte{authVerUserPwd, 0x01})
-		_ = conn.Close()
-		return
-	}
-
-	upstream, upstreamPwd, cg, err := p.mgr.Acquire(ctx, username, password)
-	if err != nil {
-		if p.deny != nil && (errors.Is(err, tunnel.ErrUnknownUser) || errors.Is(err, tunnel.ErrBadPassword)) {
-			if p.deny.RecordFailure(conn.RemoteAddr().String()) {
-				p.log.Warn("client banned: too many proxy auth failures",
-					"client", clientIP(conn.RemoteAddr().String()))
-			}
-		}
-		_, _ = conn.Write([]byte{authVerUserPwd, 0x01})
-		_ = conn.Close()
-		return
-	}
-	if _, err := conn.Write([]byte{authVerUserPwd, 0x00}); err != nil {
-		_ = conn.Close()
 		return
 	}
 
@@ -209,14 +182,17 @@ func (p *SOCKS5Proxy) handleConn(ctx context.Context, conn net.Conn) {
 	}
 	// BIND and UDP ASSOCIATE are accepted nominally: whether this connection
 	// may use them depends on the upstream it routes to, which is known by now.
+	// BIND and UDP ASSOCIATE always take the default route (rules match a
+	// CONNECT target only). Bound listeners refuse UDP: their relay ports
+	// would collide with the main listener's PIO_UDP_PORT_RANGE.
 	supported := false
 	switch cmd {
 	case cmdConnect:
 		supported = true
 	case cmdBind:
-		supported = repo.SupportsBind(upstream)
+		supported = repo.SupportsBind(route.Upstream)
 	case cmdUDPAssociate:
-		supported = repo.SupportsUDP(upstream)
+		supported = p.bound == "" && repo.SupportsUDP(route.Upstream)
 	}
 	if !supported {
 		writeReply(conn, repCommandNotSupported)
@@ -236,7 +212,16 @@ func (p *SOCKS5Proxy) handleConn(ctx context.Context, conn net.Conn) {
 	}
 	_ = conn.SetReadDeadline(time.Time{}) // handshake done; the tunnel has no deadline
 
-	connCtx, cancelConn := context.WithCancel(cg.Context())
+	hop := route.Default()
+	if cmd == cmdConnect {
+		if hop, err = route.For(target); err != nil {
+			writeReply(conn, repGeneralFailure)
+			_ = conn.Close()
+			return
+		}
+	}
+
+	connCtx, cancelConn := context.WithCancel(hop.Parent)
 	defer cancelConn()
 
 	if p.reg != nil {
@@ -249,30 +234,39 @@ func (p *SOCKS5Proxy) handleConn(ctx context.Context, conn net.Conn) {
 		}
 		ac := &registry.ActiveConnection{
 			Username:   username,
-			UpstreamID: upstream.ID,
+			UpstreamID: hop.Upstream.ID,
 			ClientAddr: conn.RemoteAddr().String(),
 			Protocol:   proto,
 			Target:     target,
+			Rule:       hop.Rule,
 			AcceptedAt: time.Now(),
 			CancelFunc: cancelConn,
 		}
 		connID := p.reg.Register(ac)
 		defer p.reg.Deregister(connID)
 	}
+	// The client's request arrived a round trip after authentication; a rule
+	// or mapping change in between would have swept the registry without
+	// seeing this connection.
+	if cmd == cmdConnect && p.mgr.Stale(route, hop, target) {
+		writeReply(conn, repGeneralFailure)
+		_ = conn.Close()
+		return
+	}
 
 	switch cmd {
 	case cmdBind:
-		p.handleBind(connCtx, conn, upstream, upstreamPwd, target)
+		p.handleBind(connCtx, conn, hop.Upstream, hop.UpstreamPwd, target)
 		return
 	case cmdUDPAssociate:
-		p.handleUDPAssociate(connCtx, conn, upstream, upstreamPwd, target)
+		p.handleUDPAssociate(connCtx, conn, hop.Upstream, hop.UpstreamPwd, target)
 		return
 	}
 
 	// 4. Dial upstream. Target is passed VERBATIM — for ATYP=0x03 (domain),
 	// we never resolve it locally. That's the invariant that keeps
 	// geo-routing honest.
-	upConn, err := p.mgr.DialUpstream(connCtx, upstream, upstreamPwd, target)
+	upConn, err := p.mgr.DialUpstream(connCtx, hop.Upstream, hop.UpstreamPwd, target)
 	if err != nil {
 		writeReply(conn, repGeneralFailure)
 		_ = conn.Close()
@@ -308,6 +302,94 @@ func (p *SOCKS5Proxy) handleBind(ctx context.Context, conn net.Conn, upstream *m
 		return
 	}
 	_, _, _ = tunnel.Bridge(ctx, conn, upConn)
+}
+
+// authenticate runs method negotiation and, when chosen, the RFC 1929
+// sub-negotiation, and resolves the client's route. On failure it has already
+// answered and closed conn.
+//
+// A bound listener serves every client as its bound user: it picks no-auth
+// when offered, and otherwise accepts user/pass but ignores the credentials.
+func (p *SOCKS5Proxy) authenticate(ctx context.Context, conn net.Conn, methods []byte) (string, *tunnel.Route, bool) {
+	if p.bound != "" {
+		if containsByte(methods, methodNoAuth) {
+			if _, err := conn.Write([]byte{socksVer, methodNoAuth}); err != nil {
+				_ = conn.Close()
+				return "", nil, false
+			}
+			route, err := p.mgr.AcquireBound(p.bound)
+			if err != nil {
+				p.log.Warn("bound user not routable", "user", p.bound, "err", err)
+				writeReply(conn, repGeneralFailure)
+				_ = conn.Close()
+				return "", nil, false
+			}
+			return p.bound, route, true
+		}
+		if !containsByte(methods, methodUserPwd) {
+			_, _ = conn.Write([]byte{socksVer, methodNoAccept})
+			_ = conn.Close()
+			return "", nil, false
+		}
+		if _, err := conn.Write([]byte{socksVer, methodUserPwd}); err != nil {
+			_ = conn.Close()
+			return "", nil, false
+		}
+		if _, _, ok := readRFC1929(conn); !ok {
+			_, _ = conn.Write([]byte{authVerUserPwd, 0x01})
+			_ = conn.Close()
+			return "", nil, false
+		}
+		route, err := p.mgr.AcquireBound(p.bound)
+		if err != nil {
+			p.log.Warn("bound user not routable", "user", p.bound, "err", err)
+			_, _ = conn.Write([]byte{authVerUserPwd, 0x01})
+			_ = conn.Close()
+			return "", nil, false
+		}
+		if _, err := conn.Write([]byte{authVerUserPwd, 0x00}); err != nil {
+			_ = conn.Close()
+			return "", nil, false
+		}
+		return p.bound, route, true
+	}
+
+	if !containsByte(methods, methodUserPwd) {
+		_, _ = conn.Write([]byte{socksVer, methodNoAccept})
+		_ = conn.Close()
+		return "", nil, false
+	}
+	if _, err := conn.Write([]byte{socksVer, methodUserPwd}); err != nil {
+		_ = conn.Close()
+		return "", nil, false
+	}
+
+	// RFC 1929 sub-negotiation: [VER=1, ULEN, UNAME, PLEN, PASSWD] →
+	// [VER=1, STATUS]. STATUS 0x00 = success; non-zero closes the conn.
+	username, password, ok := readRFC1929(conn)
+	if !ok {
+		_, _ = conn.Write([]byte{authVerUserPwd, 0x01})
+		_ = conn.Close()
+		return "", nil, false
+	}
+
+	route, err := p.mgr.AcquireRoute(ctx, username, password)
+	if err != nil {
+		if p.deny != nil && (errors.Is(err, tunnel.ErrUnknownUser) || errors.Is(err, tunnel.ErrBadPassword)) {
+			if p.deny.RecordFailure(conn.RemoteAddr().String()) {
+				p.log.Warn("client banned: too many proxy auth failures",
+					"client", clientIP(conn.RemoteAddr().String()))
+			}
+		}
+		_, _ = conn.Write([]byte{authVerUserPwd, 0x01})
+		_ = conn.Close()
+		return "", nil, false
+	}
+	if _, err := conn.Write([]byte{authVerUserPwd, 0x00}); err != nil {
+		_ = conn.Close()
+		return "", nil, false
+	}
+	return username, route, true
 }
 
 // readRFC1929 parses [VER=1, ULEN, UNAME, PLEN, PASSWD] from the client.

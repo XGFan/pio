@@ -555,3 +555,96 @@ func TestIsLoopbackBind(t *testing.T) {
 		}
 	}
 }
+
+// TestAPIToken covers the X-Api-Token bypass of requireAuthAPI in both auth
+// modes: only the exact configured token passes, and an unset token never
+// matches (not even an empty header).
+func TestAPIToken(t *testing.T) {
+	modes := map[string]Options{
+		"password":     {Password: "secret"},
+		"forward-auth": {AuthMode: AuthModeForwardAuth},
+	}
+	for mode, base := range modes {
+		get := func(t *testing.T, token string, hdr map[string][]string) int {
+			t.Helper()
+			opts := base
+			opts.Bind = "127.0.0.1:0"
+			opts.APIHandler = stubAPIHandler(`[]`)
+			opts.APIToken = token
+			srv, err := New(opts)
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
+			req := httptest.NewRequest("GET", "/api/v1/users", nil)
+			for k, v := range hdr {
+				req.Header[k] = v
+			}
+			rec := httptest.NewRecorder()
+			srv.handler().ServeHTTP(rec, req)
+			return rec.Code
+		}
+		t.Run(mode+"/correct token", func(t *testing.T) {
+			if got := get(t, "tok", map[string][]string{"X-Api-Token": {"tok"}}); got != http.StatusOK {
+				t.Fatalf("got %d, want 200", got)
+			}
+		})
+		t.Run(mode+"/wrong token", func(t *testing.T) {
+			if got := get(t, "tok", map[string][]string{"X-Api-Token": {"nope"}}); got != http.StatusUnauthorized {
+				t.Fatalf("got %d, want 401", got)
+			}
+		})
+		t.Run(mode+"/missing token", func(t *testing.T) {
+			if got := get(t, "tok", nil); got != http.StatusUnauthorized {
+				t.Fatalf("got %d, want 401", got)
+			}
+		})
+		t.Run(mode+"/token unset", func(t *testing.T) {
+			for _, v := range []string{"", "tok"} {
+				if got := get(t, "", map[string][]string{"X-Api-Token": {v}}); got != http.StatusUnauthorized {
+					t.Fatalf("header %q: got %d, want 401", v, got)
+				}
+			}
+		})
+	}
+}
+
+// TestForwardAuth_TrustedHosts: with TrustedHosts set, the identity header is
+// honoured only for listed Hosts (port ignored, any case), so a DNS-rebound
+// page that reaches the panel under its own hostname can't forge a session.
+// A token still works under any Host.
+func TestForwardAuth_TrustedHosts(t *testing.T) {
+	srv, err := New(Options{
+		Bind:         "127.0.0.1:0",
+		AuthMode:     AuthModeForwardAuth,
+		TrustedHosts: []string{"pio.test4x.com"},
+		APIToken:     "tok",
+		APIHandler:   stubAPIHandler(`[]`),
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	h := srv.handler()
+	cases := []struct {
+		host, token string
+		want        int
+	}{
+		{"pio.test4x.com", "", http.StatusOK},
+		{"PIO.test4x.com:443", "", http.StatusOK},
+		{"evil.example:9090", "", http.StatusUnauthorized},
+		{"10.42.0.141:9090", "", http.StatusUnauthorized},
+		{"evil.example", "tok", http.StatusOK},
+	}
+	for _, c := range cases {
+		req := httptest.NewRequest("GET", "/api/v1/users", nil)
+		req.Host = c.host
+		req.Header.Set("Remote-Email", "alice@example.com")
+		if c.token != "" {
+			req.Header.Set("X-Api-Token", c.token)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != c.want {
+			t.Errorf("Host %q token %q: got %d, want %d", c.host, c.token, rec.Code, c.want)
+		}
+	}
+}

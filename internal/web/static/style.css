@@ -482,6 +482,12 @@ section { margin-bottom: var(--gap-xl); }
 .modal .field input, .modal .field select { width: 100%; }
 .modal .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 
+/* Domain rules: one row per rule (domain, proxy, remove). */
+.rules-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.rule-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.rule-row input, .rule-row select { width: 100%; min-width: 0; }
+.rules-btn { display: inline-flex; align-items: center; gap: 4px; }
+
 /* --- Empty states --- */
 
 .empty { text-align: center; color: var(--fg-muted); padding: 24px; font-size: 13px; }

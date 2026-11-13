@@ -48,6 +48,9 @@ type HTTPProxy struct {
 	deny     *auth.DenyList
 	log      *slog.Logger
 	ln       net.Listener
+	// bound, when set, is the local user every connection is served as: no
+	// Proxy-Authorization is required (see UnifiedProxy.SetBoundUser).
+	bound string
 }
 
 // NewHTTPProxy returns an unbound proxy. Call Bind then Serve. deny may be
@@ -149,70 +152,119 @@ func (p *HTTPProxy) handleConn(ctx context.Context, conn net.Conn) {
 	head.N = math.MaxInt64 // a plain-HTTP request body streams uncapped
 	_ = conn.SetReadDeadline(time.Time{})
 
-	username, password, ok := parseProxyAuth(req.Header.Get("Proxy-Authorization"))
-	if !ok {
-		write407(conn, "missing or malformed Proxy-Authorization")
-		return
+	username := p.bound
+	var route *tunnel.Route
+	if p.bound != "" {
+		route, err = p.mgr.AcquireBound(p.bound)
+		if err != nil {
+			p.log.Warn("bound user not routable", "user", p.bound, "err", err)
+			write502(conn, "upstream not available")
+			return
+		}
+	} else {
+		var password string
+		var ok bool
+		username, password, ok = parseProxyAuth(req.Header.Get("Proxy-Authorization"))
+		if !ok {
+			write407(conn, "missing or malformed Proxy-Authorization")
+			return
+		}
+		route, err = p.mgr.AcquireRoute(ctx, username, password)
+		if err != nil {
+			// Record auth failures so the deny-list can ban abusive clients.
+			// Log the client IP when a ban first trips: bans were silent, which
+			// is exactly why a single mis-configured client (whose IP collapses
+			// with everyone else's under a SNAT'ing Service) could take down all
+			// proxy access with no trace. With externalTrafficPolicy: Local the
+			// logged IP is the real client, so the offender is identifiable.
+			if p.deny != nil && (errors.Is(err, tunnel.ErrUnknownUser) || errors.Is(err, tunnel.ErrBadPassword)) {
+				if p.deny.RecordFailure(conn.RemoteAddr().String()) {
+					p.log.Warn("client banned: too many proxy auth failures",
+						"client", clientIP(conn.RemoteAddr().String()))
+				}
+			}
+			p.handleAuthError(conn, err)
+			return
+		}
 	}
 
-	upstream, upstreamPwd, cg, err := p.mgr.Acquire(ctx, username, password)
+	// The upstream depends on the target: the user's domain rules are
+	// matched against the request's authority.
+	authority, ok := requestAuthority(req)
+	if !ok {
+		write400(conn, "absolute-form URL required")
+		return
+	}
+	hop, err := route.For(authority)
 	if err != nil {
-		// Record auth failures so the deny-list can ban abusive clients.
-		// Log the client IP when a ban first trips: bans were silent, which
-		// is exactly why a single mis-configured client (whose IP collapses
-		// with everyone else's under a SNAT'ing Service) could take down all
-		// proxy access with no trace. With externalTrafficPolicy: Local the
-		// logged IP is the real client, so the offender is identifiable.
-		if p.deny != nil && (errors.Is(err, tunnel.ErrUnknownUser) || errors.Is(err, tunnel.ErrBadPassword)) {
-			if p.deny.RecordFailure(conn.RemoteAddr().String()) {
-				p.log.Warn("client banned: too many proxy auth failures",
-					"client", clientIP(conn.RemoteAddr().String()))
-			}
-		}
 		p.handleAuthError(conn, err)
 		return
 	}
 
-	// Derive a per-connection context from the mapping's CancelGroup so a
-	// hot-switch (Phase 4) tears this conn down via Bridge's deadline trip.
-	connCtx, cancelConn := context.WithCancel(cg.Context())
+	// Derive a per-connection context from the hop's parent (the mapping's
+	// CancelGroup for the default route) so a hot-switch tears this conn
+	// down via Bridge's deadline trip.
+	connCtx, cancelConn := context.WithCancel(hop.Parent)
 	defer cancelConn()
 
 	// Register with the connection registry so the registry can wake this
-	// goroutine via cancelConn during a mapping swap or force-disconnect.
-	var connID uint64
+	// goroutine via cancelConn during a mapping swap, a rule change or a
+	// force-disconnect. Target is the routed authority (host:port), the form
+	// rule re-evaluation after a rule change matches against.
 	if p.reg != nil {
-		target := req.RequestURI
-		if target == "" {
-			target = req.Host
-		}
 		ac := &registry.ActiveConnection{
 			Username:   username,
-			UpstreamID: upstream.ID,
+			UpstreamID: hop.Upstream.ID,
 			ClientAddr: conn.RemoteAddr().String(),
 			Protocol:   "http",
-			Target:     target,
+			Target:     authority,
+			Rule:       hop.Rule,
 			AcceptedAt: time.Now(),
 			CancelFunc: cancelConn,
 		}
-		connID = p.reg.Register(ac)
+		connID := p.reg.Register(ac)
 		defer p.reg.Deregister(connID)
 	}
-	_ = connID
-
-	if req.Method == http.MethodConnect {
-		p.handleConnect(connCtx, conn, req, upstream, upstreamPwd)
+	// A rule or mapping change between route selection and Register would
+	// have swept the registry without seeing this connection.
+	if p.mgr.Stale(route, hop, authority) {
+		write502(conn, "route changed, retry")
 		return
 	}
-	p.handleAbsoluteForm(connCtx, conn, req, upstream, upstreamPwd)
+
+	if req.Method == http.MethodConnect {
+		p.handleConnect(connCtx, conn, authority, hop.Upstream, hop.UpstreamPwd)
+		return
+	}
+	p.handleAbsoluteForm(connCtx, conn, req, authority, hop.Upstream, hop.UpstreamPwd)
+}
+
+// requestAuthority returns the host:port a request is for: the CONNECT
+// target, or an absolute-form URL's host with the scheme's default port. ok
+// is false for a non-CONNECT request without an absolute-form URL.
+func requestAuthority(req *http.Request) (string, bool) {
+	if req.Method == http.MethodConnect {
+		if req.RequestURI != "" {
+			return req.RequestURI, true // for CONNECT, RequestURI is host:port
+		}
+		return req.Host, req.Host != ""
+	}
+	if req.URL == nil || req.URL.Host == "" {
+		return "", false
+	}
+	authority := req.URL.Host
+	if req.URL.Port() == "" {
+		if req.URL.Scheme == "https" {
+			authority = net.JoinHostPort(req.URL.Hostname(), "443")
+		} else {
+			authority = net.JoinHostPort(req.URL.Hostname(), "80")
+		}
+	}
+	return authority, true
 }
 
 // handleConnect implements CONNECT host:port over the dialed upstream.
-func (p *HTTPProxy) handleConnect(ctx context.Context, clientConn net.Conn, req *http.Request, upstream *model.UpstreamProxy, upstreamPwd string) {
-	target := req.RequestURI // for CONNECT, RequestURI is host:port
-	if target == "" {
-		target = req.Host
-	}
+func (p *HTTPProxy) handleConnect(ctx context.Context, clientConn net.Conn, target string, upstream *model.UpstreamProxy, upstreamPwd string) {
 	upConn, err := p.mgr.DialUpstream(ctx, upstream, upstreamPwd, target)
 	if err != nil {
 		write502(clientConn, "upstream dial failed")
@@ -239,20 +291,8 @@ func (p *HTTPProxy) handleConnect(ctx context.Context, clientConn net.Conn, req 
 // hand them unparsed to this request's origin, credentials included. Closing
 // makes the client reconnect, and handleConn parses and authenticates the
 // next request like the first.
-func (p *HTTPProxy) handleAbsoluteForm(ctx context.Context, clientConn net.Conn, req *http.Request, upstream *model.UpstreamProxy, upstreamPwd string) {
+func (p *HTTPProxy) handleAbsoluteForm(ctx context.Context, clientConn net.Conn, req *http.Request, authority string, upstream *model.UpstreamProxy, upstreamPwd string) {
 	defer clientConn.Close()
-	if req.URL == nil || req.URL.Host == "" {
-		write400(clientConn, "absolute-form URL required")
-		return
-	}
-	authority := req.URL.Host
-	if !strings.Contains(authority, ":") {
-		if req.URL.Scheme == "https" {
-			authority += ":443"
-		} else {
-			authority += ":80"
-		}
-	}
 	upConn, err := p.mgr.DialUpstream(ctx, upstream, upstreamPwd, authority)
 	if err != nil {
 		write502(clientConn, "upstream dial failed")

@@ -70,6 +70,17 @@ func NewUnifiedProxy(bindAddr string, mgr *tunnel.Manager, reg *registry.Connect
 	}
 }
 
+// SetBoundUser turns this listener into a bound listener: every connection
+// is served as local user username, with no proxy authentication (HTTP needs
+// no Proxy-Authorization; SOCKS5 may pick no-auth). Who can reach the port is
+// the deployment's job. Build bound listeners with a nil deny list, so a ban
+// earned on the main port can't cut a bound client off. UDP ASSOCIATE is
+// refused on bound listeners. Call before Serve.
+func (p *UnifiedProxy) SetBoundUser(username string) {
+	p.httpH.bound = username
+	p.socksH.bound = username
+}
+
 // SetUDPConfig sets how SOCKS5 UDP ASSOCIATE relay sockets are bound and
 // advertised. Call before Serve.
 func (p *UnifiedProxy) SetUDPConfig(c UDPConfig) { p.socksH.SetUDPConfig(c) }

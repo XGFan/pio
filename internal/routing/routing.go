@@ -65,6 +65,11 @@ type ResolvedUser struct {
 	UpstreamPwd   string
 	Broken        bool
 	CancelGroup   *CancelGroup
+	// RuleSpecs are the user's domain rules as stored; Rules are the same
+	// rules resolved against this snapshot's upstreams (see MatchRule). Every
+	// rebuild re-resolves RuleSpecs so an edited or vanished upstream shows up.
+	RuleSpecs []model.UserRule
+	Rules     []ResolvedRule
 }
 
 // DisplayNameRoute is one (display name → upstream) entry the universal-
@@ -181,7 +186,13 @@ func (c *Core) Swap(new *RoutingState) {
 // Hydrate reads SQLite once and builds the initial RoutingState. Must be
 // called before any reader touches Snapshot. Re-callable: replaces the
 // existing state via Swap.
+//
+// It takes mappingChangeMu like every other rebuild, so a concurrent
+// SwapUserRules or SwapUserMapping can't be overwritten by an older read.
 func (c *Core) Hydrate(ctx context.Context) error {
+	c.mappingChangeMu.Lock()
+	defer c.mappingChangeMu.Unlock()
+
 	upstreams, err := repo.ListAllResolvedUpstreams(ctx, c.db, c.masterKey)
 	if err != nil {
 		return fmt.Errorf("hydrate upstreams: %w", err)
@@ -194,6 +205,10 @@ func (c *Core) Hydrate(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("hydrate universal password: %w", err)
 	}
+	rules, err := repo.ListUserRules(ctx, c.db)
+	if err != nil {
+		return fmt.Errorf("hydrate user rules: %w", err)
+	}
 
 	resolved := make(map[string]*ResolvedUser, len(users))
 	for _, u := range users {
@@ -202,6 +217,8 @@ func (c *Core) Hydrate(ctx context.Context) error {
 			PasswordPlain: u.PasswordPlain,
 			Broken:        u.Broken,
 			CancelGroup:   NewCancelGroup(),
+			RuleSpecs:     rules[u.Username],
+			Rules:         resolveRules(rules[u.Username], upstreams),
 		}
 		if u.UpstreamProxyID != nil {
 			ru.UpstreamID = *u.UpstreamProxyID

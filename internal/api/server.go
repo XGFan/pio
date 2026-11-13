@@ -168,6 +168,8 @@ func (s *Server) mountRoutes(r chi.Router) {
 	r.Patch("/api/v1/users/{username}", s.patchUser)
 	r.Delete("/api/v1/users/{username}", s.deleteUser)
 	r.Get("/api/v1/users/{username}/password", s.peekPassword)
+	r.Get("/api/v1/users/{username}/rules", s.getUserRules)
+	r.Put("/api/v1/users/{username}/rules", s.putUserRules)
 
 	r.Get("/api/v1/settings", s.getSettings)
 	r.Put("/api/v1/settings", s.putSettings)
@@ -533,10 +535,31 @@ type userDTO struct {
 	Broken          bool      `json:"broken"`
 	Notes           string    `json:"notes,omitempty"`
 	UpdatedAt       time.Time `json:"updated_at"`
+	Rules           []ruleDTO `json:"rules"`
+}
+
+// ruleDTO is one per-domain routing rule. UpstreamProxyID is null when the
+// rule's upstream was deleted (the rule is broken).
+type ruleDTO struct {
+	Domain          string  `json:"domain"`
+	UpstreamProxyID *string `json:"upstream_proxy_id"`
+}
+
+func ruleDTOs(rules []model.UserRule) []ruleDTO {
+	out := make([]ruleDTO, 0, len(rules))
+	for _, r := range rules {
+		out = append(out, ruleDTO{Domain: r.Domain, UpstreamProxyID: r.UpstreamProxyID})
+	}
+	return out
 }
 
 func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 	users, err := repo.ListLocalUsers(r.Context(), s.deps.DB)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	rules, err := repo.ListUserRules(r.Context(), s.deps.DB)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -546,9 +569,87 @@ func (s *Server) listUsers(w http.ResponseWriter, r *http.Request) {
 		out = append(out, userDTO{
 			Username: u.Username, UpstreamProxyID: u.UpstreamProxyID,
 			Broken: u.Broken, Notes: u.Notes, UpdatedAt: u.UpdatedAt,
+			Rules: ruleDTOs(rules[u.Username]),
 		})
 	}
 	writeJSON(w, 200, out)
+}
+
+func (s *Server) getUserRules(w http.ResponseWriter, r *http.Request) {
+	username := chi.URLParam(r, "username")
+	if _, err := repo.GetLocalUser(r.Context(), s.deps.DB, username); err != nil {
+		if errors.Is(err, repo.ErrNotFound) {
+			writeErr(w, 404, "user not found")
+			return
+		}
+		writeErr(w, 500, err.Error())
+		return
+	}
+	all, err := repo.ListUserRules(r.Context(), s.deps.DB)
+	if err != nil {
+		writeErr(w, 500, err.Error())
+		return
+	}
+	writeJSON(w, 200, map[string]any{"rules": ruleDTOs(all[username])})
+}
+
+// putUserRules replaces a user's domain rules and tears down only the live
+// HTTP/SOCKS5 connections whose route the new rules change. BIND and UDP
+// always take the default route, so rules never affect them.
+func (s *Server) putUserRules(w http.ResponseWriter, r *http.Request) {
+	username := chi.URLParam(r, "username")
+	var in struct {
+		Rules []ruleDTO `json:"rules"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeErr(w, 400, "invalid JSON")
+		return
+	}
+	specs := make([]model.UserRule, 0, len(in.Rules))
+	seen := make(map[string]struct{}, len(in.Rules))
+	for _, rule := range in.Rules {
+		domain, err := routing.NormalizeRuleDomain(rule.Domain)
+		if err != nil {
+			writeErr(w, 400, fmt.Sprintf("invalid rule domain %q", rule.Domain))
+			return
+		}
+		if _, dup := seen[domain]; dup {
+			writeErr(w, 400, fmt.Sprintf("duplicate rule domain %q", domain))
+			return
+		}
+		seen[domain] = struct{}{}
+		if rule.UpstreamProxyID == nil || *rule.UpstreamProxyID == "" {
+			writeErr(w, 400, fmt.Sprintf("rule %q has no upstream", domain))
+			return
+		}
+		specs = append(specs, model.UserRule{Username: username, Domain: domain, UpstreamProxyID: rule.UpstreamProxyID})
+	}
+	_, newUser, err := s.deps.Core.SwapUserRules(r.Context(), username, specs)
+	if err != nil {
+		switch {
+		case errors.Is(err, repo.ErrNotFound):
+			writeErr(w, 404, "user not found")
+		case errors.Is(err, routing.ErrUnknownRuleUpstream):
+			writeErr(w, 400, "rule upstream not found")
+		default:
+			writeErr(w, 500, err.Error())
+		}
+		return
+	}
+	// A connection is stale when its route kind (rule vs default) or upstream
+	// differs from what the new rules give it, or it is now refused.
+	closed := s.deps.Registry.CloseWhere(username, func(c registry.Snapshot) bool {
+		if c.Protocol != "http" && c.Protocol != "socks5" {
+			return false
+		}
+		id, rule, ok := newUser.RouteFor(routing.TargetHost(c.Target))
+		return !ok || id != c.UpstreamID || (rule == "") != (c.Rule == "")
+	})
+	out := ruleDTOs(specs)
+	s.deps.Hub.Broadcast("rules_changed", map[string]any{
+		"username": username, "rules": out, "closed_connections": closed,
+	})
+	writeJSON(w, 200, map[string]any{"rules": out, "closed_connections": closed})
 }
 
 func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {

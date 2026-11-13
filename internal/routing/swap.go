@@ -49,6 +49,8 @@ func (c *Core) SwapUserMapping(ctx context.Context, username string, newUpstream
 			PasswordPlain: oldUser.PasswordPlain,
 			Broken:        true,
 			CancelGroup:   NewCancelGroup(),
+			RuleSpecs:     oldUser.RuleSpecs,
+			Rules:         oldUser.Rules,
 		}
 	} else {
 		newUp, ok := cur.Upstreams[newUpstreamID]
@@ -63,6 +65,8 @@ func (c *Core) SwapUserMapping(ctx context.Context, username string, newUpstream
 			UpstreamPwd:   newUp.Password,
 			Broken:        false,
 			CancelGroup:   NewCancelGroup(),
+			RuleSpecs:     oldUser.RuleSpecs,
+			Rules:         oldUser.Rules,
 		}
 		dbUpstreamID = &newUp.ID
 	}
@@ -148,6 +152,8 @@ func (c *Core) RebuildAfterSync(ctx context.Context, onMappingBroken func(userna
 			PasswordPlain: ru.PasswordPlain,
 			Broken:        false,
 			CancelGroup:   ru.CancelGroup, // keep — only swap CG for users whose mapping CHANGES
+			RuleSpecs:     ru.RuleSpecs,
+			Rules:         resolveRules(ru.RuleSpecs, upstreams),
 		}
 		if ru.UpstreamID != "" {
 			nru.UpstreamID = ru.UpstreamID
@@ -234,6 +240,8 @@ func (c *Core) RebuildForUpstreamChange(ctx context.Context, changedID string, o
 			PasswordPlain: ru.PasswordPlain,
 			UpstreamID:    ru.UpstreamID,
 			CancelGroup:   ru.CancelGroup, // default: keep
+			RuleSpecs:     ru.RuleSpecs,
+			Rules:         resolveRules(ru.RuleSpecs, upstreams),
 		}
 		if ru.UpstreamID != "" {
 			if up, ok := upstreams[ru.UpstreamID]; ok {

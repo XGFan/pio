@@ -842,6 +842,7 @@ function renderUsersTable() {
           user.upstream_proxy_id || '',
         ),
       ),
+      el('td', {}, rulesButton(user)),
       el('td', {},
         el('div', { class: 'row', style: 'gap:6px' },
           revealed ? el('span', { class: 'mono' }, revealed.value) : el('span', { class: 'muted' }, '••••••'),
@@ -881,11 +882,102 @@ function renderUsersTable() {
     el('thead', {}, el('tr', {},
       el('th', {}, 'Username'),
       el('th', {}, 'Mapped Proxy'),
+      el('th', {}, 'Rules'),
       el('th', {}, 'Password'),
       el('th', {}, 'Status'),
       el('th', { class: 'actions' }, 'Actions'),
     )),
     tbody,
+  );
+}
+
+// rulesButton opens the user's domain-rules editor; it shows the rule count
+// and flags rules whose proxy was deleted.
+function rulesButton(user) {
+  const rules = user.rules || [];
+  const broken = rules.some((r) => !r.upstream_proxy_id);
+  return el('button', {
+    class: 'rules-btn', title: broken ? 'A rule\'s proxy was deleted' : 'Edit domain rules',
+    onclick: () => openRulesModal(user),
+  }, broken ? icon('alert', 14) : null, rules.length === 0 ? 'None' : `${rules.length}`);
+}
+
+// openRulesModal edits a user's domain rules. A rule sends a domain and all
+// its subdomains to another proxy; the user's mapped proxy stays the default.
+// Save replaces the whole set. A rule whose proxy was deleted must get a new
+// proxy or be removed before Save.
+function openRulesModal(user) {
+  const root = document.getElementById('modal-root');
+  root.innerHTML = '';
+
+  const upstreamOptions = state.upstreams.map((u) => ({
+    value: u.id,
+    label: u.source === 'manual' ? `${u.display_name} (manual)` : u.display_name,
+  }));
+  const rows = [];
+  const list = el('div', { class: 'rules-list' });
+  const errEl = el('div', { class: 'banner error', style: 'display:none' });
+  const saveBtn = el('button', { class: 'primary' }, 'Save');
+
+  const addRow = (rule) => {
+    const domain = inputEl({ placeholder: 'example.com', value: rule ? rule.domain : '', 'aria-label': 'Domain' });
+    const options = rule && !rule.upstream_proxy_id
+      ? [{ value: '', label: '— (proxy deleted)' }].concat(upstreamOptions)
+      : [{ value: '', label: '— choose proxy' }].concat(upstreamOptions);
+    const upstream = selectEl({ 'aria-label': 'Proxy' }, options, rule ? (rule.upstream_proxy_id || '') : '');
+    const row = { domain, upstream };
+    const node = el('div', { class: 'rule-row' },
+      domain, upstream,
+      el('button', {
+        class: 'icon danger-icon', title: 'Remove rule',
+        onclick: () => { rows.splice(rows.indexOf(row), 1); node.remove(); },
+      }, icon('close')),
+    );
+    rows.push(row);
+    list.appendChild(node);
+  };
+  (user.rules || []).forEach(addRow);
+
+  const close = () => { root.innerHTML = ''; };
+  const showErr = (msg) => { errEl.textContent = msg; errEl.style.display = ''; };
+  saveBtn.addEventListener('click', async () => {
+    const rules = [];
+    for (const r of rows) {
+      const domain = r.domain.value.trim();
+      if (!domain && !r.upstream.value) continue; // an untouched new row
+      if (!domain || !r.upstream.value) {
+        showErr('Each rule needs a domain and a proxy.');
+        return;
+      }
+      rules.push({ domain, upstream_proxy_id: r.upstream.value });
+    }
+    saveBtn.disabled = true; saveBtn.textContent = 'Saving…';
+    errEl.style.display = 'none';
+    try {
+      await apiPUT(`/api/v1/users/${encodeURIComponent(user.username)}/rules`, { rules });
+      close();
+      await refreshAll();
+    } catch (e) {
+      showErr(e.message);
+      saveBtn.disabled = false; saveBtn.textContent = 'Save';
+    }
+  });
+
+  root.appendChild(
+    el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
+      el('div', { class: 'modal' },
+        el('h3', {}, `Domain rules — ${user.username}`),
+        el('p', { class: 'muted', style: 'margin:0 0 12px;font-size:12px' },
+          'A rule sends a domain and all its subdomains through another proxy. The longest matching domain wins; everything else uses the mapped proxy.'),
+        list,
+        el('button', { onclick: () => addRow(null) }, icon('add', 14), ' Add rule'),
+        errEl,
+        el('div', { class: 'buttons' },
+          el('button', { onclick: close }, 'Cancel'),
+          saveBtn,
+        ),
+      ),
+    ),
   );
 }
 

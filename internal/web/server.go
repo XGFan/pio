@@ -55,7 +55,17 @@ type Options struct {
 	// TrustedHeader is the request header carrying the authenticated identity
 	// in AuthModeForwardAuth. Empty defaults to defaultTrustedHeader.
 	TrustedHeader string
-	APIHandler    http.Handler
+	// TrustedHosts, when non-empty, limits forward-auth trust to requests
+	// whose Host (port ignored, case-insensitive) is listed — the hostname the
+	// authenticating proxy serves. A request with any other Host is treated
+	// as unauthenticated even if it carries the identity header: that is what
+	// a DNS-rebound page reaching the panel through a proxy would send.
+	TrustedHosts []string
+	APIHandler   http.Handler
+	// APIToken, when non-empty, lets scripts call /api/v1/* by sending it in
+	// the X-Api-Token header instead of a session cookie or forward-auth
+	// identity. Empty disables token auth. HTML routes ignore it.
+	APIToken string
 	// SubscriptionHandler, when non-nil, is mounted at GET /subscription
 	// OUTSIDE the auth middleware — it authenticates via its own ?password=
 	// query parameter only, so proxy clients can fetch it without a session.
@@ -279,7 +289,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 // handshake, in forward-auth mode the proxy injects the identity header.
 func (s *Server) requireAuthAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.authenticated(r) {
+		if !s.authenticated(r) && !s.apiTokenOK(r) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
@@ -287,14 +297,41 @@ func (s *Server) requireAuthAPI(next http.Handler) http.Handler {
 	})
 }
 
+// apiTokenOK reports whether the request carries the configured API token.
+// An unset token never matches, so an empty header can't pass.
+func (s *Server) apiTokenOK(r *http.Request) bool {
+	if s.opts.APIToken == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Api-Token")), []byte(s.opts.APIToken)) == 1
+}
+
 // authenticated reports whether the request is authenticated under the active
 // auth mode. In forward-auth mode the presence of a non-empty trusted identity
 // header is the proof; in password mode it is a valid session cookie.
 func (s *Server) authenticated(r *http.Request) bool {
 	if s.opts.AuthMode == AuthModeForwardAuth {
-		return r.Header.Get(s.opts.TrustedHeader) != ""
+		return r.Header.Get(s.opts.TrustedHeader) != "" && s.trustedHost(r)
 	}
 	return s.validCookie(r)
+}
+
+// trustedHost reports whether r's Host is one forward-auth trust applies to.
+// With no TrustedHosts configured every Host is accepted.
+func (s *Server) trustedHost(r *http.Request) bool {
+	if len(s.opts.TrustedHosts) == 0 {
+		return true
+	}
+	host := r.Host
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	for _, t := range s.opts.TrustedHosts {
+		if strings.EqualFold(host, t) {
+			return true
+		}
+	}
+	return false
 }
 
 // denyHTML writes the not-authenticated response for HTML routes: a redirect to

@@ -123,7 +123,9 @@ func directManager(t *testing.T) *tunnel.Manager {
 	if err := core.Hydrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	return tunnel.New(core)
+	mgr := tunnel.New(core)
+	mgr.SetAllowLoopbackDirect(true) // the echo target listens on 127.0.0.1
+	return mgr
 }
 
 // startEcho serves a TCP echo target.

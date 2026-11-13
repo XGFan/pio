@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -110,6 +111,11 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 		fmt.Fprintf(deps.Stderr, "PIO_UDP_ADVERTISE_HOST: %v\n", err)
 		return 2
 	}
+	bound, err := parseBoundListeners(os.Getenv("PIO_BOUND_LISTENERS"))
+	if err != nil {
+		fmt.Fprintf(deps.Stderr, "PIO_BOUND_LISTENERS: %v\n", err)
+		return 2
+	}
 	// Seed the built-in "default" upstream before hydration so it is always
 	// routable and is a valid FK target for local_users.upstream_proxy_id.
 	if err := repo.EnsureDefaultUpstream(ctx, db); err != nil {
@@ -140,7 +146,7 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 	// Start; explicit Start/Stop endpoints flip running state. Daemon doesn't
 	// bind here — startBound below uses runCtx so the Serve goroutines can be
 	// cancelled by daemon shutdown.
-	lset := &listenerSet{mgr: mgr, reg: reg, denyList: denyList, udp: udpCfg}
+	lset := &listenerSet{mgr: mgr, reg: reg, denyList: denyList, udp: udpCfg, bound: bound}
 
 	syncSvc := syncpkg.NewService(db, masterKey, syncpkg.DefaultFetcherFactory)
 
@@ -352,8 +358,14 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 			AuthMode:            *webAuthMode,
 			Password:            *webPassword,
 			TrustedHeader:       *webAuthHeader,
+			// Forward-auth trust only for the proxy-served hostname(s), so a
+			// DNS-rebound page reaching 9090 through a proxy can't forge it.
+			TrustedHosts: splitList(os.Getenv("PIO_WEB_TRUSTED_HOSTS")),
 			APIHandler:          apiSrv.Handler(),
 			SubscriptionHandler: apiSrv.SubscriptionHandler(),
+			// Headless callers authenticate /api/v1/* with X-Api-Token;
+			// empty leaves the feature off.
+			APIToken: os.Getenv("PIO_API_TOKEN"),
 		})
 		if err != nil {
 			fmt.Fprintf(deps.Stderr, "web: %v\n", err)
@@ -426,11 +438,11 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 	case <-allClosed(reg):
 	case <-graceTimer.C:
 	}
-	// Final hammer: force-close every conn by (user, upstream). The
-	// snapshot loop is the only public surface; CloseByUserUpstream
-	// iterates the registry's index for each pair.
+	// Final hammer: force-close every conn by upstream. CloseByUpstream
+	// scans every connection; the (user, upstream) index would miss
+	// rule-routed ones, which hang off no CancelGroup.
 	for _, c := range reg.SnapshotAll() {
-		_ = reg.CloseByUserUpstream(c.Username, c.UpstreamID)
+		_ = reg.CloseByUpstream(c.UpstreamID)
 	}
 
 	wg.Wait()
@@ -465,5 +477,16 @@ func allClosed(r *registry.ConnectionRegistry) <-chan struct{} {
 			}
 		}
 	}()
+	return out
+}
+
+// splitList splits a comma-separated env value, dropping blanks.
+func splitList(v string) []string {
+	var out []string
+	for _, p := range strings.Split(v, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
 	return out
 }

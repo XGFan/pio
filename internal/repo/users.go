@@ -140,3 +140,46 @@ func DeleteLocalUser(ctx context.Context, db ExecCtx, username string) error {
 	}
 	return nil
 }
+
+// ListUserRules returns every user's domain rules keyed by username, each
+// user's slice sorted by domain.
+func ListUserRules(ctx context.Context, db *sql.DB) (map[string][]model.UserRule, error) {
+	rows, err := db.QueryContext(ctx,
+		`SELECT username, domain, upstream_proxy_id FROM user_rules ORDER BY username, domain`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]model.UserRule{}
+	for rows.Next() {
+		var r model.UserRule
+		var upstream sql.NullString
+		if err := rows.Scan(&r.Username, &r.Domain, &upstream); err != nil {
+			return nil, err
+		}
+		if upstream.Valid {
+			s := upstream.String
+			r.UpstreamProxyID = &s
+		}
+		out[r.Username] = append(out[r.Username], r)
+	}
+	return out, rows.Err()
+}
+
+// ReplaceUserRules swaps username's whole rule set for rules. Run it inside
+// the caller's transaction so the set changes atomically.
+func ReplaceUserRules(ctx context.Context, db ExecCtx, username string, rules []model.UserRule) error {
+	if _, err := db.ExecContext(ctx, `DELETE FROM user_rules WHERE username = ?`, username); err != nil {
+		return err
+	}
+	for _, r := range rules {
+		if _, err := db.ExecContext(ctx,
+			`INSERT INTO user_rules (username, domain, upstream_proxy_id) VALUES (?, ?, ?)`,
+			username, r.Domain, r.UpstreamProxyID,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}

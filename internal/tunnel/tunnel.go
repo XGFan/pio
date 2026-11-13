@@ -18,10 +18,12 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/guofan/pio/internal/model"
@@ -37,33 +39,172 @@ var (
 	ErrBrokenMapping  = errors.New("tunnel: mapping broken")
 	ErrUpstreamDial   = errors.New("tunnel: upstream dial failed")
 	ErrUpstreamAuth   = errors.New("tunnel: upstream rejected our credentials")
+	// ErrLoopbackDirect: the built-in default upstream refuses to dial the
+	// daemon's own loopback (or the unspecified address). Without this, a
+	// client of the proxy — e.g. any web page in a browser behind a bound
+	// listener — could reach pio's unauthenticated loopback admin API.
+	ErrLoopbackDirect = errors.New("tunnel: default upstream refuses loopback destinations")
 )
 
 // Manager is the tunnel facade the listeners call into.
 type Manager struct {
-	core        *routing.Core
-	dialer      *net.Dialer
-	dialTimeout time.Duration
+	core   *routing.Core
+	dialer *net.Dialer
+	// directDialer backs the built-in default upstream only. It carries the
+	// loopback guard; upstream proxies on loopback (a local Clash, test
+	// mocks) still dial through dialer.
+	directDialer *net.Dialer
+	dialTimeout  time.Duration
 }
 
 // New wires a Manager.
 func New(core *routing.Core) *Manager {
 	return &Manager{
-		core:        core,
-		dialer:      &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second},
-		dialTimeout: 10 * time.Second,
+		core:         core,
+		dialer:       &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second},
+		directDialer: &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second, Control: refuseLoopback},
+		dialTimeout:  10 * time.Second,
 	}
 }
 
+// SetAllowLoopbackDirect lifts the default upstream's loopback guard. Tests
+// whose targets listen on 127.0.0.1 use it; call it before serving traffic.
+func (m *Manager) SetAllowLoopbackDirect(allow bool) {
+	if allow {
+		m.directDialer.Control = nil
+	} else {
+		m.directDialer.Control = refuseLoopback
+	}
+}
+
+// refuseLoopback is a net.Dialer Control hook. It sees the address actually
+// being dialled (after DNS), so a hostname resolving to 127.0.0.1 — or, by
+// rebinding, to one of this host's own addresses — is refused as well;
+// IPv4-mapped IPv6 is unmapped first. The host's own interface addresses
+// count as loopback: a dial to them stays on this host and reaches the same
+// listeners (e.g. the web panel on 0.0.0.0) without crossing any network
+// policy.
+func refuseLoopback(_, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return ErrLoopbackDirect
+	}
+	a := ap.Addr().Unmap().WithZone("") // interface addrs carry no zone
+	if a.IsLoopback() || a.IsUnspecified() || isLocalAddr(a) {
+		return ErrLoopbackDirect
+	}
+	return nil
+}
+
+// isLocalAddr reports whether a is assigned to one of this host's
+// interfaces. Read per dial: interface addresses can change at runtime.
+func isLocalAddr(a netip.Addr) bool {
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return true // can't tell: refuse rather than risk dialling ourselves
+	}
+	for _, ia := range addrs {
+		if n, ok := ia.(*net.IPNet); ok {
+			if la, ok := netip.AddrFromSlice(n.IP); ok && la.Unmap() == a {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Route is what authentication yields: the client's default upstream plus,
+// for a local user, that user's domain rules. Pick the upstream for a given
+// target with For once the target is known (SOCKS5 authenticates before it
+// names the target, so the two steps are separate).
+type Route struct {
+	// Upstream / UpstreamPwd / CancelGroup are the default route: the user's
+	// mapping, or the display-name route on the universal-password path.
+	Upstream    *model.UpstreamProxy
+	UpstreamPwd string
+	CancelGroup *routing.CancelGroup
+	// user is set on the per-user path only; display-name routes have no rules.
+	user *routing.ResolvedUser
+}
+
+// Hop is the upstream chosen for one target.
+type Hop struct {
+	Upstream    *model.UpstreamProxy
+	UpstreamPwd string
+	// Parent is the context the connection derives from. Default-route
+	// connections hang off the mapping's CancelGroup, so remapping the user
+	// tears them down; rule-routed connections don't, because remapping the
+	// default doesn't change their route. Rule edits and upstream edits close
+	// those through the connection registry instead.
+	Parent context.Context
+	// Rule is the matched rule domain, or "" for the default route.
+	Rule string
+}
+
+// For picks the upstream for target ("host:port"). A matching rule wins over
+// the default route; a matching rule whose upstream is gone is an error, not
+// a fallback to the default.
+func (r *Route) For(target string) (Hop, error) {
+	if r.user != nil {
+		if rule := r.user.MatchRule(routing.TargetHost(target)); rule != nil {
+			if rule.Broken || rule.Upstream == nil {
+				return Hop{}, ErrBrokenMapping
+			}
+			return Hop{Upstream: rule.Upstream, UpstreamPwd: rule.UpstreamPwd, Parent: context.Background(), Rule: rule.Domain}, nil
+		}
+	}
+	return r.Default(), nil
+}
+
+// Stale reports whether hop, chosen from r for target, no longer matches the
+// current routing state: the user's rules or mapping changed (or the user is
+// gone) between authentication and the connection being registered. Listeners
+// call it right after registering, which closes the window in which a rule
+// change's sweep of the registry runs before the connection is in it.
+// Display-name routes have no rules and are never stale here.
+func (m *Manager) Stale(r *Route, hop Hop, target string) bool {
+	if r.user == nil {
+		return false
+	}
+	state := m.core.Snapshot()
+	if state == nil {
+		return true
+	}
+	u, ok := state.Users[r.user.Username]
+	if !ok {
+		return true
+	}
+	id, rule, ok := u.RouteFor(routing.TargetHost(target))
+	return !ok || id != hop.Upstream.ID || rule != hop.Rule
+}
+
+// Default is the route's default hop, for commands that never consult rules
+// (SOCKS5 BIND and UDP ASSOCIATE).
+func (r *Route) Default() Hop {
+	return Hop{Upstream: r.Upstream, UpstreamPwd: r.UpstreamPwd, Parent: r.CancelGroup.Context()}
+}
+
 // Acquire resolves (username, password) against the current routing
-// snapshot. Returns the upstream proxy, its decrypted password, and the
-// per-mapping CancelGroup the caller derives its connection context from.
+// snapshot and returns the default route: the upstream proxy, its decrypted
+// password, and the per-mapping CancelGroup. Listeners use AcquireRoute,
+// which also carries the user's domain rules.
+func (m *Manager) Acquire(ctx context.Context, username, password string) (*model.UpstreamProxy, string, *routing.CancelGroup, error) {
+	r, err := m.AcquireRoute(ctx, username, password)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	return r.Upstream, r.UpstreamPwd, r.CancelGroup, nil
+}
+
+// AcquireRoute resolves (username, password) against the current routing
+// snapshot.
 //
 // Two auth paths, in precedence order:
 //
 //  1. Per-user: username is a local_users row and password matches that
 //     user's own password. This is the historical 1:1 mapping and always
-//     wins when the credential pair is an exact match.
+//     wins when the credential pair is an exact match. The route carries
+//     the user's domain rules.
 //  2. Universal: a daemon-wide universal proxy password is configured and
 //     password matches it; username is then treated as an upstream display
 //     name and resolved directly. This lets one credential reach any proxy
@@ -71,19 +212,16 @@ func New(core *routing.Core) *Manager {
 //
 // All password comparisons are constant-time. The snapshot is captured once
 // at the start via routing.Core.Snapshot(); no lock is held afterwards.
-func (m *Manager) Acquire(_ context.Context, username, password string) (*model.UpstreamProxy, string, *routing.CancelGroup, error) {
+func (m *Manager) AcquireRoute(_ context.Context, username, password string) (*Route, error) {
 	state := m.core.Snapshot()
 	if state == nil {
-		return nil, "", nil, errors.New("tunnel: routing state not hydrated")
+		return nil, errors.New("tunnel: routing state not hydrated")
 	}
 
 	// Path 1: per-user exact credential match.
 	u, isUser := state.Users[username]
 	if isUser && subtle.ConstantTimeCompare([]byte(u.PasswordPlain), []byte(password)) == 1 {
-		if u.Broken || u.Upstream == nil {
-			return nil, "", nil, ErrBrokenMapping
-		}
-		return u.Upstream, u.UpstreamPwd, u.CancelGroup, nil
+		return userRoute(u)
 	}
 
 	// Path 2: universal password → route by upstream display name. Reached
@@ -98,19 +236,41 @@ func (m *Manager) Acquire(_ context.Context, username, password string) (*model.
 			// (shared by multiple upstreams) and was deliberately dropped from
 			// the index. Treat as unknown so the deny-list can throttle
 			// display-name probing.
-			return nil, "", nil, ErrUnknownUser
+			return nil, ErrUnknownUser
 		}
 		if route.Upstream == nil {
-			return nil, "", nil, ErrBrokenMapping
+			return nil, ErrBrokenMapping
 		}
-		return route.Upstream, route.UpstreamPwd, route.CancelGroup, nil
+		return &Route{Upstream: route.Upstream, UpstreamPwd: route.UpstreamPwd, CancelGroup: route.CancelGroup}, nil
 	}
 
 	// Neither path matched: classify the failure for the listener/deny-list.
 	if isUser {
-		return nil, "", nil, ErrBadPassword
+		return nil, ErrBadPassword
 	}
-	return nil, "", nil, ErrUnknownUser
+	return nil, ErrUnknownUser
+}
+
+// AcquireBound resolves a local user without a password. It serves bound
+// listeners, whose port itself names the user (see PIO_BOUND_LISTENERS);
+// who may reach such a port is the network's job, not pio's.
+func (m *Manager) AcquireBound(username string) (*Route, error) {
+	state := m.core.Snapshot()
+	if state == nil {
+		return nil, errors.New("tunnel: routing state not hydrated")
+	}
+	u, ok := state.Users[username]
+	if !ok {
+		return nil, ErrUnknownUser
+	}
+	return userRoute(u)
+}
+
+func userRoute(u *routing.ResolvedUser) (*Route, error) {
+	if u.Broken || u.Upstream == nil {
+		return nil, ErrBrokenMapping
+	}
+	return &Route{Upstream: u.Upstream, UpstreamPwd: u.UpstreamPwd, CancelGroup: u.CancelGroup, user: u}, nil
 }
 
 // DialUpstream opens a connection to the upstream proxy and tunnels a
@@ -199,7 +359,7 @@ func (m *Manager) MeasureLatency(ctx context.Context, upstream *model.UpstreamPr
 // conn is handed unchanged to Bridge, so both listener paths (HTTP CONNECT and
 // SOCKS5) work uniformly. m.dialer.Timeout bounds the dial when ctx has none.
 func (m *Manager) dialDirect(ctx context.Context, target string) (net.Conn, error) {
-	conn, err := m.dialer.DialContext(ctx, "tcp", target)
+	conn, err := m.directDialer.DialContext(ctx, "tcp", target)
 	if err != nil {
 		return nil, fmt.Errorf("%w: direct dial %s: %v", ErrUpstreamDial, target, err)
 	}

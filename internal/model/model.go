@@ -72,6 +72,16 @@ type LocalUser struct {
 	UpdatedAt       time.Time
 }
 
+// UserRule sends one target domain (and its subdomains) of a local user to an
+// upstream other than the user's default mapping. UpstreamProxyID is nil when
+// the upstream was deleted out from under the rule: the rule is then broken and
+// matching connections are refused.
+type UserRule struct {
+	Username        string
+	Domain          string
+	UpstreamProxyID *string
+}
+
 // Settings is the single-row daemon configuration. There is exactly one
 // row in the settings table; the UI edits it in place.
 type Settings struct {

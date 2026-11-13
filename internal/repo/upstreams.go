@@ -254,15 +254,20 @@ func UpdateUpstreamDisplayName(ctx context.Context, db ExecCtx, id, displayName 
 }
 
 // HasReferencingUsersForKey reports whether any local_users.upstream_proxy_id
-// points at an upstream_proxies row owned by keyID. Used by the API-key
-// delete handler to return 409 instead of cascading.
+// or user_rules.upstream_proxy_id points at an upstream_proxies row owned by
+// keyID. Used by the API-key delete handler to return 409 instead of cascading.
 func HasReferencingUsersForKey(ctx context.Context, db *sql.DB, keyID int64) (bool, []ReferencingUser, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT lu.username, lu.upstream_proxy_id, up.display_name, up.country_code
 		  FROM local_users lu
 		  JOIN upstream_proxies up ON up.id = lu.upstream_proxy_id
+		 WHERE up.source_api_key_id = ?
+		UNION
+		SELECT ur.username, ur.upstream_proxy_id, up.display_name, up.country_code
+		  FROM user_rules ur
+		  JOIN upstream_proxies up ON up.id = ur.upstream_proxy_id
 		 WHERE up.source_api_key_id = ?`,
-		keyID,
+		keyID, keyID,
 	)
 	if err != nil {
 		return false, nil, err
@@ -280,14 +285,20 @@ func HasReferencingUsersForKey(ctx context.Context, db *sql.DB, keyID int64) (bo
 }
 
 // HasReferencingUsersForUpstream returns the local users that map to the
-// given upstream id. Used by manual-proxy delete to return 409.
+// given upstream id, by their default mapping or by a domain rule. Used by
+// manual-proxy delete to return 409.
 func HasReferencingUsersForUpstream(ctx context.Context, db *sql.DB, upstreamID string) ([]ReferencingUser, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT lu.username, lu.upstream_proxy_id, up.display_name, up.country_code
 		  FROM local_users lu
 		  JOIN upstream_proxies up ON up.id = lu.upstream_proxy_id
+		 WHERE up.id = ?
+		UNION
+		SELECT ur.username, ur.upstream_proxy_id, up.display_name, up.country_code
+		  FROM user_rules ur
+		  JOIN upstream_proxies up ON up.id = ur.upstream_proxy_id
 		 WHERE up.id = ?`,
-		upstreamID,
+		upstreamID, upstreamID,
 	)
 	if err != nil {
 		return nil, err

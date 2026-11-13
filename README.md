@@ -28,6 +28,13 @@ menu-bar app and an optional cookie-protected LAN web panel.
     `username = a proxy's display name` and `password = the universal
     password` to route through that specific proxy, no per-proxy user needed.
     Only upstreams with an **unambiguous** display name are routable this way.
+- **Per-user domain rules.** A local user can send chosen target domains
+  through other upstreams than its mapping; edited live in the web panel or via
+  the API. See [Per-user domain rules](#per-user-domain-rules).
+- **Bound listeners.** Extra ports whose connections all act as one local
+  user, with no proxy authentication, for clients that can't send proxy
+  credentials (e.g. Chromium's `--proxy-server`). See
+  [Bound listeners](#bound-listeners).
 - **Upstream sources:** Webshare API keys (periodic sync of the proxy list)
   and manually-added HTTP / HTTPS / SOCKS5 proxies. The web panel's *Add manual
   proxy* dialog accepts a pasted proxy URL
@@ -145,6 +152,9 @@ piod run     [--data-dir=<path>] [--web-bind=<addr>] [--web-password=<s>]
 | `PIO_PROXY_AUTOSTART` | `true`/`1` starts the proxy listener on boot. |
 | `PIO_UDP_PORT_RANGE` | UDP ports of the shared SOCKS5 UDP relay pool, e.g. `20000-20015` (keep it outside the OS ephemeral range). Unset: the mixed port's own number, on UDP. |
 | `PIO_UDP_ADVERTISE_HOST` | IP or hostname returned to clients as the UDP relay address. Unset: the address the client connected to. |
+| `PIO_BOUND_LISTENERS` | Comma-separated `addr=username` bound listeners, e.g. `0.0.0.0:8081=chrome-cdp`. An invalid value fails startup. See [Bound listeners](#bound-listeners). |
+| `PIO_WEB_TRUSTED_HOSTS` | Comma-separated hostnames; in `forward-auth` mode the identity header is honoured only when the request's Host is one of them (e.g. `pio.example.com`). Defeats DNS-rebinding pages that reach the panel through a proxy. Unset: any Host. |
+| `PIO_API_TOKEN` | When set, the web server's `/api/v1/*` also accepts requests carrying `X-Api-Token: <token>`, for headless callers. Unset: off. |
 
 ### Data directory & secrets
 
@@ -195,7 +205,12 @@ the daemon runs on.
   from the proxy's network), `default` exits from the daemon's host, so any
   client routed to it can reach that host's local and internal network —
   including `localhost`, RFC1918 services, and cloud metadata
-  (`169.254.169.254`). Because it is reachable by anyone holding the universal
+  (`169.254.169.254`). The one exception is the host itself: TCP dials from
+  `default` to loopback, the unspecified address or any address on the host's
+  own interfaces are refused (checked on the resolved address), since the
+  unauthenticated loopback admin API and the web panel listen there. A
+  Service IP that hairpins back to the daemon isn't caught by this, so in
+  `forward-auth` mode also set `PIO_WEB_TRUSTED_HOSTS`. Because it is reachable by anyone holding the universal
   proxy password, **distribute that password accordingly** (or rely on per-user
   mapping only). The same applies to UDP: `default` relays SOCKS5 UDP from the
   host as well. One consequence: a client running on the daemon's own host
@@ -203,6 +218,70 @@ the daemon runs on.
   to that relay port through `default` before the real client's first
   datagram, because both appear to come from the same host. Don't rely on UDP
   isolation between clients on the daemon host itself.
+
+## Per-user domain rules
+
+Each local user keeps its mapped upstream as the **default route** and may add
+rules that send matching targets elsewhere:
+
+- **Matching.** A rule's domain matches itself and every subdomain
+  (`jable.tv` matches `jable.tv` and `www.jable.tv`, not `notjable.tv`). When
+  several rules match, the longest domain wins, so rule order doesn't matter.
+  An IP rule matches only that IP. Input like `+.example.com`, `*.example.com`,
+  `.example.com`, a trailing dot or upper case is stored as `example.com`.
+- **What is matched.** The HTTP CONNECT target, a plain-HTTP request's
+  authority, and the SOCKS5 CONNECT target. SOCKS5 BIND and UDP ASSOCIATE
+  always use the default route. The universal-password path has no rules.
+- **Deleted upstreams.** If a rule's upstream disappears (e.g. removed by a
+  Webshare sync), the rule stays, marked broken: matching connections are
+  refused rather than falling back to the default route. Deleting a manual
+  proxy or an API key that a rule references returns `409`, like a mapped user.
+- **Live changes.** Saving a user's rules closes only that user's connections
+  whose route changed; everything else keeps running. Remapping the default
+  route doesn't close connections that a rule routes.
+
+API (whole-set replace):
+
+```sh
+GET /api/v1/users/{username}/rules
+PUT /api/v1/users/{username}/rules
+    {"rules": [{"domain": "jable.tv", "upstream_proxy_id": "<upstream id>"}]}
+# → 200 {"rules": [...normalized], "closed_connections": n}
+```
+
+`upstream_proxy_id` is `null` for a broken rule in GET; PUT requires every rule
+to name an existing upstream (`default` included). `GET /api/v1/users` also
+returns each user's `rules`.
+
+Headless callers authenticate with `X-Api-Token` when `PIO_API_TOKEN` is set:
+
+```sh
+curl -X PUT http://pio:9090/api/v1/users/chrome-cdp/rules \
+  -H "X-Api-Token: $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"rules":[{"domain":"jable.tv","upstream_proxy_id":"default"}]}'
+```
+
+The token grants the full admin API. In forward-auth mode, anyone who can
+reach the web port directly can also forge the identity header (unless
+`PIO_WEB_TRUSTED_HOSTS` pins the Host), so restrict who can reach that port
+either way.
+
+## Bound listeners
+
+`PIO_BOUND_LISTENERS="0.0.0.0:8081=chrome-cdp"` opens an extra port on which
+every connection is served as local user `chrome-cdp` — its mapping and its
+domain rules — with **no proxy authentication**: HTTP needs no
+`Proxy-Authorization`, SOCKS5 may pick no-auth (offered user/pass is accepted
+and ignored). Bound listeners start and stop with the main proxy listener.
+
+- **Access control is the network's job.** Anyone who can reach the port uses
+  that user. Expose it only where intended (e.g. a cluster-internal Service
+  plus a NetworkPolicy).
+- **No ban list.** Bound ports neither consult nor feed the per-IP auth-failure
+  ban, so a ban earned on the main port can't cut a bound client off.
+- **No UDP.** UDP ASSOCIATE is answered `0x07` on bound ports (their relay
+  ports would collide with the main listener's).
+- The bound user must exist; until it does, connections get `502`.
 
 ## SOCKS5 BIND & UDP ASSOCIATE
 

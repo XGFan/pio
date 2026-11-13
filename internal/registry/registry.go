@@ -25,6 +25,11 @@ type ActiveConnection struct {
 	ClientAddr string
 	Protocol   string // "http" | "socks5"
 	Target     string
+	// Rule is the user domain rule that routed this connection, or "" when
+	// it took the default route. Rule-routed connections are left out of the
+	// (username, upstream) index: remapping a user's default doesn't change
+	// their route, so CloseByUserUpstream must not reach them.
+	Rule       string
 	AcceptedAt time.Time
 	BytesIn    atomic.Int64
 	BytesOut   atomic.Int64
@@ -56,12 +61,14 @@ func (r *ConnectionRegistry) Register(c *ActiveConnection) uint64 {
 	key := c.Username + "|" + c.UpstreamID
 	r.mu.Lock()
 	r.conns[id] = c
-	set, ok := r.byKey[key]
-	if !ok {
-		set = map[uint64]struct{}{}
-		r.byKey[key] = set
+	if c.Rule == "" {
+		set, ok := r.byKey[key]
+		if !ok {
+			set = map[uint64]struct{}{}
+			r.byKey[key] = set
+		}
+		set[id] = struct{}{}
 	}
-	set[id] = struct{}{}
 	r.mu.Unlock()
 	return id
 }
@@ -142,6 +149,24 @@ func (r *ConnectionRegistry) CloseByUsername(username string) int {
 	return len(cancels)
 }
 
+// CloseWhere cancels every connection of username for which pred reports
+// true and returns the count. Used after a user's domain rules change to close
+// exactly the connections whose route changed.
+func (r *ConnectionRegistry) CloseWhere(username string, pred func(Snapshot) bool) int {
+	r.mu.RLock()
+	var cancels []context.CancelFunc
+	for _, c := range r.conns {
+		if c.Username == username && pred(c.snapshot()) {
+			cancels = append(cancels, c.CancelFunc)
+		}
+	}
+	r.mu.RUnlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	return len(cancels)
+}
+
 // Snapshot returns a flat copy of every active connection's metadata.
 // Safe for use in REST GET /api/v1/connections.
 type Snapshot struct {
@@ -151,9 +176,18 @@ type Snapshot struct {
 	ClientAddr string
 	Protocol   string
 	Target     string
+	Rule       string
 	AcceptedAt time.Time
 	BytesIn    int64
 	BytesOut   int64
+}
+
+func (c *ActiveConnection) snapshot() Snapshot {
+	return Snapshot{
+		ID: c.ID, Username: c.Username, UpstreamID: c.UpstreamID,
+		ClientAddr: c.ClientAddr, Protocol: c.Protocol, Target: c.Target, Rule: c.Rule,
+		AcceptedAt: c.AcceptedAt, BytesIn: c.BytesIn.Load(), BytesOut: c.BytesOut.Load(),
+	}
 }
 
 // SnapshotAll returns every active conn's metadata. Caller is welcome to
@@ -163,11 +197,7 @@ func (r *ConnectionRegistry) SnapshotAll() []Snapshot {
 	defer r.mu.RUnlock()
 	out := make([]Snapshot, 0, len(r.conns))
 	for _, c := range r.conns {
-		out = append(out, Snapshot{
-			ID: c.ID, Username: c.Username, UpstreamID: c.UpstreamID,
-			ClientAddr: c.ClientAddr, Protocol: c.Protocol, Target: c.Target,
-			AcceptedAt: c.AcceptedAt, BytesIn: c.BytesIn.Load(), BytesOut: c.BytesOut.Load(),
-		})
+		out = append(out, c.snapshot())
 	}
 	return out
 }

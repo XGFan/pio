@@ -107,6 +107,7 @@ func newScenario(t *testing.T) *scenario {
 		t.Fatal(err)
 	}
 	mgr := tunnel.New(core)
+	mgr.SetAllowLoopbackDirect(true) // echo targets listen on 127.0.0.1
 
 	proxy := listener.NewHTTPProxy("127.0.0.1:0", mgr, nil, nil, nil)
 	if err := proxy.Bind(); err != nil {
