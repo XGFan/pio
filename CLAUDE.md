@@ -27,9 +27,10 @@ go test -tags=lockaudit ./...        # run the lock-order assertion harness (see
 ./scripts/build-extension.sh [out-dir]   # zip the Chrome extension → dist/pio-extension-<version>.zip
 ```
 
-CI (`.woodpecker.yaml`, on push to `master`): `go vet` → `go test -timeout 3m` →
-docker buildx → `kubectl apply deploy/k8s.yaml` + image roll. There is no separate
-lint step; `go vet` is the gate.
+CI (`.woodpecker.yaml`, on push to `master` or a manual run): `go vet` →
+`go test -timeout 3m` → docker buildx → `plugin-flux-bump` rewrites the image tag
+in infra `k8s/apps/pio/pio.yaml` → Flux deploys. There is no separate lint step;
+`go vet` is the gate.
 
 Run locally:
 ```sh
