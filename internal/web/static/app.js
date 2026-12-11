@@ -24,6 +24,12 @@ const state = {
   // System-settings baseline for dirty tracking. JSON of the 3 editable fields
   // captured on each refresh; Start is gated until edits are Applied.
   _settingsBaseline: '',
+
+  // Inline errors keyed by where they show: 'manual:<id>', 'key:<id>',
+  // 'user:<username>', 'webshare', 'subscription'. Kept in state so the render
+  // after every action (and the background refresh) keeps them; the next
+  // attempt in the same place or the dismiss button clears them.
+  errors: {},
 };
 
 // --- API helpers ---
@@ -136,7 +142,7 @@ function manualProxiesSection() {
 }
 
 function renderManualProxiesTable() {
-  const tbody = el('tbody', {}, ...state.manualProxies.map((p) =>
+  const tbody = el('tbody', {}, ...state.manualProxies.map((p) => [
     el('tr', {},
       el('td', {}, p.manual_name || p.display_name),
       el('td', {}, el('span', { class: 'code-chip' }, `${p.host}:${p.port}`)),
@@ -150,11 +156,12 @@ function renderManualProxiesTable() {
         el('div', { class: 'action-group' },
           el('button', { class: 'test-latency-btn icon', title: 'Test connectivity', 'aria-label': 'Test connectivity', onclick: (e) => testUpstreamLatency(p.id, e.currentTarget) }, icon('clock')),
           el('button', { class: 'icon', title: 'Edit', 'aria-label': 'Edit', onclick: () => openManualProxyModal(p) }, icon('edit')),
-          el('button', { class: 'icon danger-icon', title: 'Delete', 'aria-label': 'Delete', onclick: () => deleteManualProxy(p) }, icon('close')),
+          el('button', { class: 'icon danger-icon', title: 'Delete', 'aria-label': 'Delete', onclick: (e) => armConfirm(e.currentTarget, () => deleteManualProxy(p)) }, icon('close')),
         ),
       ),
     ),
-  ));
+    errorRow('manual:' + p.id, 6),
+  ]));
   return el('div', { class: 'table-wrap' },
     el('table', { class: 'user-table' },
       el('thead', {}, el('tr', {},
@@ -178,15 +185,16 @@ function capabilityText(p) {
 
 async function deleteManualProxy(p) {
   const name = p.manual_name || p.display_name;
-  if (!confirm(`Delete manual proxy "${name}"?`)) return;
+  const scope = 'manual:' + p.id;
+  delete state.errors[scope];
   try {
     await apiDELETE(`/api/v1/manual-proxies/${encodeURIComponent(p.id)}`);
   } catch (e) {
     if (e.status === 409 && e.data && e.data.referencing_users) {
       const lines = e.data.referencing_users.map((r) => `• ${r.username}`).join('\n');
-      alert(`"${name}" is in use by:\n${lines}\nRemap or delete those users first.`);
+      state.errors[scope] = `"${name}" is in use by:\n${lines}\nRemap or delete those users first.`;
     } else {
-      alert('Delete failed: ' + e.message);
+      state.errors[scope] = 'Delete failed: ' + e.message;
     }
   }
   await refreshAll();
@@ -548,6 +556,7 @@ function subscriptionSection() {
         }),
       ),
       el('div', { class: 'grow' }),
+      inlineError('subscription'),
       el('div', { class: 'row' },
         el('button', { class: 'outline', onclick: () => copySubscriptionURL() }, icon('content_copy'), 'Copy link'),
         el('div', { class: 'grow' }),
@@ -558,14 +567,16 @@ function subscriptionSection() {
 }
 
 async function copySubscriptionURL() {
+  delete state.errors.subscription;
   try {
     const r = await apiGET('/api/v1/subscription-url');
     if (!r || !r.enabled || !r.url) {
-      alert('Subscription is not active. Enable it and set a universal password first, then Apply.');
-      return;
+      state.errors.subscription = 'Subscription is not active. Enable it and set a universal password first, then Apply.';
+    } else {
+      await copyText(r.url);
     }
-    await copyText(r.url);
-  } catch (e) { alert('Copy failed: ' + e.message); }
+  } catch (e) { state.errors.subscription = 'Copy failed: ' + e.message; }
+  render();
 }
 
 async function copyText(text) {
@@ -590,8 +601,9 @@ async function copyText(text) {
 async function testLatency() {
   const btns = document.querySelectorAll('.test-latency-btn');
   btns.forEach(b => { b.disabled = true; b.classList.add('spinning'); });
+  delete state.errors.webshare;
   try { await apiPOST('/api/v1/upstreams/test-latency'); }
-  catch (e) { alert('Latency test failed: ' + e.message); }
+  catch (e) { state.errors.webshare = 'Latency test failed: ' + e.message; }
   await refreshAll();
 }
 
@@ -600,8 +612,9 @@ async function testLatency() {
 // of the table is untouched by a one-proxy probe.
 async function testUpstreamLatency(id, btn) {
   if (btn) { btn.disabled = true; btn.classList.add('spinning'); }
+  delete state.errors['manual:' + id];
   try { await apiPOST(`/api/v1/upstreams/${encodeURIComponent(id)}/test-latency`); }
-  catch (e) { alert('Connectivity test failed: ' + e.message); }
+  catch (e) { state.errors['manual:' + id] = 'Connectivity test failed: ' + e.message; }
   await refreshAll();
 }
 
@@ -622,6 +635,7 @@ function webshareSection() {
       ),
     ),
     el('div', { class: 'section-body flush' },
+      inlineErrorSlot('webshare'),
       state.keys.length === 0
         ? el('div', { class: 'empty' }, 'No API keys configured. Click “Add API Key” to add one.')
         : el('div', {}, ...state.keys.map(renderKeyCard)),
@@ -641,8 +655,9 @@ function renderKeyCard(key) {
         ? el('span', { class: 'timestamp' }, formatRelative(key.last_synced_at))
         : el('span', { class: 'timestamp' }, 'never synced'),
       el('button', { class: 'icon', title: 'Sync', 'aria-label': 'Sync', onclick: () => syncKey(key.id) }, icon('refresh')),
-      el('button', { class: 'icon danger-icon', title: 'Delete', 'aria-label': 'Delete', onclick: () => deleteKey(key.id) }, icon('close')),
+      el('button', { class: 'icon danger-icon', title: 'Delete', 'aria-label': 'Delete', onclick: (e) => armConfirm(e.currentTarget, () => deleteKey(key.id)) }, icon('close')),
     ),
+    inlineErrorSlot('key:' + key.id),
     owned.length === 0
       ? el('div', { class: 'empty compact' }, 'No upstreams synced yet. Click Sync to fetch proxies for this key.')
       : renderUpstreams(owned),
@@ -834,7 +849,7 @@ function renderUsersTable() {
 
   const tbody = el('tbody', {}, ...state.users.map((user, idx) => {
     const revealed = state.revealedPasswords[user.username];
-    return el('tr', {},
+    return [el('tr', {},
       el('td', {}, user.username),
       el('td', {},
         selectWrap(selectEl(
@@ -872,11 +887,11 @@ function renderUsersTable() {
           }, icon('arrow_downward')),
           el('button', {
             class: 'icon danger-icon', title: 'Delete', 'aria-label': 'Delete',
-            onclick: () => deleteUser(user.username),
+            onclick: (e) => armConfirm(e.currentTarget, () => deleteUser(user.username)),
           }, icon('close')),
         ),
       ),
-    );
+    ), errorRow('user:' + user.username, 6)];
   }));
 
   return el('div', { class: 'table-wrap' },
@@ -1066,29 +1081,32 @@ async function stopProxy() {
 }
 
 async function syncKey(id) {
+  delete state.errors['key:' + id];
   try { await apiPOST(`/api/v1/keys/${id}/sync`); }
-  catch (e) { alert('Sync failed: ' + e.message); }
+  catch (e) { state.errors['key:' + id] = 'Sync failed: ' + e.message; }
   await refreshAll();
 }
 
 async function deleteKey(id) {
-  if (!confirm('Delete this API key? Synced upstreams will be removed.')) return;
+  const scope = 'key:' + id;
+  delete state.errors[scope];
   try { await apiDELETE(`/api/v1/keys/${id}`); }
   catch (e) {
     if (e.status === 409 && e.data && e.data.referencing_users) {
       const lines = e.data.referencing_users
         .map((r) => `• ${r.username} → ${r.display_name}`).join('\n');
-      alert('Key is in use by:\n' + lines);
+      state.errors[scope] = 'Key is in use by:\n' + lines + '\nRemap or delete those users first.';
     } else {
-      alert('Delete failed: ' + e.message);
+      state.errors[scope] = 'Delete failed: ' + e.message;
     }
   }
   await refreshAll();
 }
 
 async function setMapping(username, upstreamId) {
+  delete state.errors['user:' + username];
   try { await apiPATCH(`/api/v1/users/${encodeURIComponent(username)}`, { upstream_proxy_id: upstreamId }); }
-  catch (e) { alert('Set mapping failed: ' + e.message); }
+  catch (e) { state.errors['user:' + username] = 'Set mapping failed: ' + e.message; }
   await refreshAll();
 }
 
@@ -1099,6 +1117,7 @@ async function peekPassword(username) {
     render();
     return;
   }
+  delete state.errors['user:' + username];
   try {
     const r = await apiGET(`/api/v1/users/${encodeURIComponent(username)}/password`);
     const timerId = setTimeout(() => {
@@ -1108,14 +1127,15 @@ async function peekPassword(username) {
     state.revealedPasswords[username] = { value: r.password, timerId };
     render();
   } catch (e) {
-    alert('Peek failed: ' + e.message);
+    state.errors['user:' + username] = 'Peek failed: ' + e.message;
+    render();
   }
 }
 
 async function deleteUser(username) {
-  if (!confirm(`Delete user "${username}"?`)) return;
+  delete state.errors['user:' + username];
   try { await apiDELETE(`/api/v1/users/${encodeURIComponent(username)}`); }
-  catch (e) { alert('Delete failed: ' + e.message); }
+  catch (e) { state.errors['user:' + username] = 'Delete failed: ' + e.message; }
   await refreshAll();
 }
 
@@ -1125,8 +1145,10 @@ async function moveUser(idx, delta) {
   const next = state.users.slice();
   [next[idx], next[j]] = [next[j], next[idx]];
   const usernames = next.map((u) => u.username);
+  const scope = 'user:' + state.users[idx].username;
+  delete state.errors[scope];
   try { await apiPOST('/api/v1/users/reorder', usernames); }
-  catch (e) { alert('Reorder failed: ' + e.message); }
+  catch (e) { state.errors[scope] = 'Reorder failed: ' + e.message; }
   await refreshAll();
 }
 
@@ -1305,6 +1327,69 @@ function selectWrap(select) {
   return wrap;
 }
 
+// armConfirm swaps a delete button for "Confirm delete" + "Cancel" in place;
+// only "Confirm delete" runs action. Cancel, Esc, a click elsewhere or focus
+// moving away puts the button back. Focus lands on Cancel, never on Confirm.
+function armConfirm(trigger, action) {
+  const group = el('div', { class: 'inline-confirm' });
+  const onOutside = (e) => {
+    if (!group.contains(e.target)) restore(false);
+  };
+  function restore(refocus) {
+    document.removeEventListener('pointerdown', onOutside, true);
+    if (!group.isConnected) return;
+    group.replaceWith(trigger);
+    if (refocus) trigger.focus();
+  }
+  const ok = el('button', { class: 'danger' }, 'Confirm delete');
+  const cancel = el('button', { class: 'subtle', onclick: () => restore(true) }, 'Cancel');
+  ok.addEventListener('click', async () => {
+    document.removeEventListener('pointerdown', onOutside, true);
+    ok.disabled = true; ok.textContent = 'Deleting…';
+    cancel.disabled = true;
+    await action();
+    restore(false);
+  });
+  group.append(ok, cancel);
+  group.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    restore(true);
+  });
+  group.addEventListener('focusout', (e) => {
+    if (e.relatedTarget && !group.contains(e.relatedTarget)) restore(false);
+  });
+  document.addEventListener('pointerdown', onOutside, true);
+  trigger.replaceWith(group);
+  cancel.focus();
+}
+
+// inlineError renders state.errors[scope] as an error banner with a dismiss
+// button; multi-line messages (e.g. an in-use list) show in full.
+function inlineError(scope) {
+  const msg = state.errors[scope];
+  if (!msg) return null;
+  return el('div', { class: 'banner error inline-error' },
+    el('span', { class: 'msg' }, msg),
+    el('button', {
+      class: 'icon', title: 'Dismiss', 'aria-label': 'Dismiss',
+      onclick: () => { delete state.errors[scope]; render(); },
+    }, icon('close', 14)),
+  );
+}
+
+// inlineErrorSlot pads the banner inside a flush section body or key card.
+function inlineErrorSlot(scope) {
+  const banner = inlineError(scope);
+  return banner && el('div', { class: 'inline-error-slot' }, banner);
+}
+
+// errorRow puts the banner in a full-width row right under its table row.
+function errorRow(scope, colspan) {
+  const banner = inlineError(scope);
+  return banner && el('tr', { class: 'row-error' }, el('td', { colspan: String(colspan) }, banner));
+}
+
 // mountModal attaches a modal backdrop, closes on Escape, and restores focus.
 function mountModal(root, backdrop) {
   const prevFocus = document.activeElement;
@@ -1377,5 +1462,7 @@ document.getElementById('logout-btn').addEventListener('click', async () => {
 
 refreshAll();
 // Don't let the background refresh rebuild the DOM mid-edit and clobber the
-// in-progress universal-password draft.
-setInterval(() => { if (!state._uniPwEditing) refreshAll(); }, 30000);
+// in-progress universal-password draft or an armed delete confirmation.
+setInterval(() => {
+  if (!state._uniPwEditing && !document.querySelector('.inline-confirm')) refreshAll();
+}, 30000);

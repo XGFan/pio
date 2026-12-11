@@ -113,6 +113,21 @@ button.icon.danger-icon:hover:not(:disabled) {
 }
 button.icon svg { width: var(--joy-icon); height: var(--joy-icon); }
 
+/* solid danger: the second step of an in-place delete confirmation */
+button.danger {
+  background: var(--joy-err-fill);
+  color: var(--joy-on-err);
+  border-color: transparent;
+}
+button.danger:hover:not(:disabled) { background: var(--joy-err-fill); opacity: 0.9; }
+
+.inline-confirm { display: inline-flex; align-items: center; gap: var(--joy-space-1); }
+.inline-confirm button {
+  height: var(--joy-control-sm);
+  padding: 0 var(--joy-space-2);
+  font-size: var(--joy-text-xs);
+}
+
 /* inline SVG icons inherit text color + crisp stroke */
 .icon-svg { display: inline-block; vertical-align: middle; flex: none; }
 .icon-svg path, .icon-svg line, .icon-svg polyline, .icon-svg circle, .icon-svg rect, .icon-svg polygon {
@@ -554,6 +569,24 @@ section { margin-bottom: var(--joy-space-8); }
   border-color: var(--joy-border-strong);
   color: var(--joy-fg-secondary);
 }
+
+/* error shown next to the action that failed, with a dismiss button */
+.banner.inline-error { display: flex; align-items: flex-start; gap: var(--joy-space-2); }
+.banner.inline-error .msg {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.banner.inline-error button.icon {
+  width: var(--joy-control-sm);
+  height: var(--joy-control-sm);
+  margin: calc(var(--joy-space-0_5) * -1) 0;
+  color: inherit;
+}
+.inline-error-slot { padding: 0 var(--joy-space-4) var(--joy-space-2); }
+.user-table tr.row-error td { padding-top: 0; }
+.user-table tbody tr:has(+ tr.row-error) td { border-bottom: none; }
 
 /* --- Per-API-key groups inside Webshare section (flat, single card level) --- */
 
