@@ -1328,15 +1328,21 @@ function selectWrap(select) {
 }
 
 // armConfirm swaps a delete button for "Confirm delete" + "Cancel" in place;
-// only "Confirm delete" runs action. Cancel, Esc, a click elsewhere or focus
-// moving away puts the button back. Focus lands on Cancel, never on Confirm.
+// only "Confirm delete" runs action. Cancel, Esc, a click elsewhere, focus
+// moving away or the window losing focus puts the button back, but not once
+// the delete is in flight. Focus lands on Cancel, never on Confirm.
 function armConfirm(trigger, action) {
   const group = el('div', { class: 'inline-confirm' });
   const onOutside = (e) => {
     if (!group.contains(e.target)) restore(false);
   };
-  function restore(refocus) {
+  const onWindowBlur = () => restore(false);
+  function stopListening() {
     document.removeEventListener('pointerdown', onOutside, true);
+    window.removeEventListener('blur', onWindowBlur);
+  }
+  function restore(refocus) {
+    stopListening();
     if (!group.isConnected) return;
     group.replaceWith(trigger);
     if (refocus) trigger.focus();
@@ -1344,7 +1350,7 @@ function armConfirm(trigger, action) {
   const ok = el('button', { class: 'danger' }, 'Confirm delete');
   const cancel = el('button', { class: 'subtle', onclick: () => restore(true) }, 'Cancel');
   ok.addEventListener('click', async () => {
-    document.removeEventListener('pointerdown', onOutside, true);
+    stopListening();
     ok.disabled = true; ok.textContent = 'Deleting…';
     cancel.disabled = true;
     await action();
@@ -1360,6 +1366,7 @@ function armConfirm(trigger, action) {
     if (e.relatedTarget && !group.contains(e.relatedTarget)) restore(false);
   });
   document.addEventListener('pointerdown', onOutside, true);
+  window.addEventListener('blur', onWindowBlur);
   trigger.replaceWith(group);
   cancel.focus();
 }
