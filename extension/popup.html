@@ -1,8 +1,10 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <link rel="stylesheet" href="styles/joy/tokens.css" />
     <link rel="stylesheet" href="popup.css" />
     <title>PIO Proxy Switcher</title>
   </head>
@@ -23,12 +25,13 @@
 
     <!-- Single subscription URL: this field adds it, or replaces the existing one. -->
     <section class="sub-form">
+      <label class="sub-label" for="sub-url">Subscription URL</label>
       <form id="add-form" autocomplete="off">
         <input
           id="sub-url"
           class="input"
           type="url"
-          placeholder="PIO subscription URL"
+          placeholder="https://…/subscription?password=…"
           required
         />
         <button class="btn btn-primary" type="submit">Save</button>
@@ -42,7 +45,9 @@
       <li class="proxy" data-proxy>
         <button class="proxy-btn" type="button">
           <span class="proxy-name" data-name></span>
-          <span class="check" data-check>✓</span>
+          <span class="check" data-check aria-hidden="true">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+          </span>
         </button>
       </li>
     </template>

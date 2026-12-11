@@ -26,7 +26,7 @@ const credentialedRequests = new Set();
 // through which proxy?" indicator (the popup shows the same state in detail).
 async function reflectState(proxy) {
   if (proxy && proxy.host) {
-    await chrome.action.setBadgeBackgroundColor({ color: '#22c55e' });
+    await chrome.action.setBadgeBackgroundColor({ color: '#2f9e6a' }); // joy-allow: 扩展角标 API 只收字面量，取 --joy-ok 亮色值
     await chrome.action.setBadgeText({ text: badgeAbbrev(proxy.name) });
     await chrome.action.setTitle({ title: `PIO — ${proxy.name}` });
   } else {

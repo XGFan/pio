@@ -124,10 +124,10 @@ function manualProxiesSection() {
     el('div', { class: 'section-bar' },
       el('h2', {}, 'Manual Proxies'),
       el('div', { class: 'actions' },
-        el('button', { class: 'icon', title: 'Add manual proxy', onclick: () => openManualProxyModal() }, icon('add')),
+        el('button', { class: 'icon', title: 'Add manual proxy', 'aria-label': 'Add manual proxy', onclick: () => openManualProxyModal() }, icon('add')),
       ),
     ),
-    el('div', { class: 'section-body', style: 'padding:0' },
+    el('div', { class: 'section-body flush' },
       state.manualProxies.length === 0
         ? el('div', { class: 'empty' }, 'No manual proxies yet. Click + to add one.')
         : renderManualProxiesTable(),
@@ -139,32 +139,34 @@ function renderManualProxiesTable() {
   const tbody = el('tbody', {}, ...state.manualProxies.map((p) =>
     el('tr', {},
       el('td', {}, p.manual_name || p.display_name),
-      el('td', { class: 'mono' }, `${p.host}:${p.port}`),
+      el('td', {}, el('span', { class: 'code-chip' }, `${p.host}:${p.port}`)),
       el('td', {},
         el('span', { class: 'proto-pill' }, (p.protocol || '').toUpperCase()),
-        capabilityText(p) ? el('span', { class: 'muted', style: 'margin-left:6px;font-size:12px' }, capabilityText(p)) : null,
+        capabilityText(p) ? el('span', { class: 'muted cap-text' }, capabilityText(p)) : null,
       ),
       el('td', {}, p.username || el('span', { class: 'muted' }, '—')),
-      el('td', {}, latencyCell(p.last_latency_ms)),
+      el('td', { class: 'num' }, latencyCell(p.last_latency_ms)),
       el('td', { class: 'actions' },
         el('div', { class: 'action-group' },
-          el('button', { class: 'test-latency-btn icon', title: 'Test connectivity', onclick: (e) => testUpstreamLatency(p.id, e.currentTarget) }, icon('clock')),
-          el('button', { class: 'icon', title: 'Edit', onclick: () => openManualProxyModal(p) }, icon('edit')),
-          el('button', { class: 'icon danger-icon', title: 'Delete', onclick: () => deleteManualProxy(p) }, icon('close')),
+          el('button', { class: 'test-latency-btn icon', title: 'Test connectivity', 'aria-label': 'Test connectivity', onclick: (e) => testUpstreamLatency(p.id, e.currentTarget) }, icon('clock')),
+          el('button', { class: 'icon', title: 'Edit', 'aria-label': 'Edit', onclick: () => openManualProxyModal(p) }, icon('edit')),
+          el('button', { class: 'icon danger-icon', title: 'Delete', 'aria-label': 'Delete', onclick: () => deleteManualProxy(p) }, icon('close')),
         ),
       ),
     ),
   ));
-  return el('table', { class: 'user-table' },
-    el('thead', {}, el('tr', {},
-      el('th', {}, 'Name'),
-      el('th', {}, 'Host:Port'),
-      el('th', {}, 'Protocol'),
-      el('th', {}, 'Username'),
-      el('th', {}, 'Latency'),
-      el('th', { class: 'actions' }, 'Actions'),
-    )),
-    tbody,
+  return el('div', { class: 'table-wrap' },
+    el('table', { class: 'user-table' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'Name'),
+        el('th', {}, 'Host:Port'),
+        el('th', {}, 'Protocol'),
+        el('th', {}, 'Username'),
+        el('th', { class: 'num' }, 'Latency'),
+        el('th', { class: 'actions' }, 'Actions'),
+      )),
+      tbody,
+    ),
   );
 }
 
@@ -235,7 +237,7 @@ function openManualProxyModal(existing) {
 
   const nameInput = inputEl({ autofocus: isEdit ? '' : null, value: isEdit ? (existing.manual_name || existing.display_name) : '' });
   const hostInput = inputEl({ value: isEdit ? existing.host : '' });
-  const portInput = inputEl({ type: 'number', value: isEdit ? existing.port : '8080', style: 'width:90px' });
+  const portInput = inputEl({ type: 'number', class: 'input-port', value: isEdit ? existing.port : '8080' });
   const protocolSelect = selectEl({}, [
     { value: 'http', label: 'HTTP' },
     { value: 'https', label: 'HTTPS' },
@@ -265,7 +267,8 @@ function openManualProxyModal(existing) {
   const errEl = el('div', { class: 'banner error', style: 'display:none' });
   const submitBtn = el('button', { class: 'primary' }, isEdit ? 'Save' : 'Add');
 
-  const close = () => { root.innerHTML = ''; };
+  let closeModal = () => { root.innerHTML = ''; };
+  const close = () => closeModal();
   const showErr = (msg) => { errEl.textContent = msg; errEl.style.display = ''; };
 
   // --- Paste-a-URL shortcut (add mode only; edit keeps "blank password = keep
@@ -274,7 +277,7 @@ function openManualProxyModal(existing) {
     autofocus: '', class: 'mono',
     placeholder: 'socks5://user:pass@host:port',
   });
-  const urlHintEl = isEdit ? null : el('div', { class: 'muted', style: 'font-size:12px;margin-top:4px' },
+  const urlHintEl = isEdit ? null : el('div', { class: 'muted field-hint' },
     'Optional — paste a proxy URL to fill the fields below.');
 
   const applyParsedURL = (p) => {
@@ -346,7 +349,7 @@ function openManualProxyModal(existing) {
   };
   submitBtn.addEventListener('click', submit);
 
-  root.appendChild(
+  closeModal = mountModal(root,
     el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
       el('div', { class: 'modal' },
         el('h3', {}, isEdit ? 'Edit manual proxy' : 'Add manual proxy'),
@@ -355,13 +358,13 @@ function openManualProxyModal(existing) {
         el('div', { class: 'field' }, el('label', {}, 'Host'), hostInput),
         el('div', { class: 'row' },
           el('div', { class: 'field' }, el('label', {}, 'Port'), portInput),
-          el('div', { class: 'field' }, el('label', {}, 'Protocol'), protocolSelect),
+          el('div', { class: 'field' }, el('label', {}, 'Protocol'), selectWrap(protocolSelect)),
         ),
         el('div', { class: 'field' }, el('label', {}, 'Username (optional)'), usernameInput),
         el('div', { class: 'field' }, el('label', {}, 'Password (optional)'), passwordInput),
         el('div', { class: 'field' },
           el('label', {}, 'Supported SOCKS5 commands', infoTip('What this upstream itself supports. Clients routed to it may use these; others get "command not supported". SOCKS5 only.')),
-          el('div', { style: 'display:flex;gap:16px' }, udpLabel, bindLabel),
+          el('div', { class: 'checkbox-group' }, udpLabel, bindLabel),
         ),
         errEl,
         el('div', { class: 'buttons' },
@@ -413,12 +416,12 @@ function systemSection() {
         ),
       ),
       running
-        ? el('button', { class: 'primary', onclick: () => stopProxy() }, 'Stop proxy')
+        ? el('button', { onclick: () => stopProxy() }, 'Stop proxy')
         : startBtn,
     ),
     card(
       el('div', { class: 'row aligned' },
-        field('Listen addr', selectEl(
+        field('Listen addr', selectWrap(selectEl(
           {
             disabled: running ? '' : null,
             onchange: (e) => { s.proxy_bind = e.target.value; refreshStartGate(); },
@@ -429,19 +432,18 @@ function systemSection() {
             { value: '[::1]', label: '[::1]' },
           ],
           s.proxy_bind,
-        )),
+        ))),
         field('Mixed Port', inputEl({
-          type: 'number', value: s.proxy_port, style: 'width:90px',
+          type: 'number', class: 'input-port', value: s.proxy_port,
           disabled: running ? '' : null,
           oninput: (e) => { s.proxy_port = parseInt(e.target.value || '0', 10); refreshStartGate(); },
         })),
         field('Sync (min)', inputEl({
-          type: 'number', value: s.sync_interval_minutes, style: 'width:80px',
+          type: 'number', class: 'input-sync', value: s.sync_interval_minutes,
           oninput: (e) => { s.sync_interval_minutes = parseInt(e.target.value || '0', 10); refreshStartGate(); },
         })),
         el('div', { class: 'grow' }),
         el('button', {
-          class: 'primary',
           onclick: () => applySettings(s),
         }, 'Apply'),
       ),
@@ -479,7 +481,6 @@ function universalPasswordRow() {
   let actionBtn = null;
   if (editing) {
     actionBtn = el('button', {
-      class: 'primary',
       onmousedown: (e) => { e.preventDefault(); applyUniversalPassword(); },
     }, 'Apply');
   } else if (isSet) {
@@ -616,11 +617,11 @@ function webshareSection() {
     el('div', { class: 'section-bar' },
       el('h2', {}, 'Webshare Proxies'),
       el('div', { class: 'actions' },
-        el('button', { class: 'test-latency-btn icon', title: 'Test latency for all proxies', onclick: () => testLatency() }, icon('clock')),
+        el('button', { class: 'test-latency-btn icon', title: 'Test latency for all proxies', 'aria-label': 'Test latency for all proxies', onclick: () => testLatency() }, icon('clock')),
         el('button', { class: 'subtle', title: 'Add API key', onclick: () => openAddKeyModal() }, icon('key'), 'Add API Key'),
       ),
     ),
-    el('div', { class: 'section-body' },
+    el('div', { class: 'section-body flush' },
       state.keys.length === 0
         ? el('div', { class: 'empty' }, 'No API keys configured. Click “Add API Key” to add one.')
         : el('div', {}, ...state.keys.map(renderKeyCard)),
@@ -634,16 +635,16 @@ function renderKeyCard(key) {
     el('div', { class: 'header' },
       el('span', { class: 'label' }, key.label),
       key.last_sync_error
-        ? el('span', { class: 'err-dot', title: key.last_sync_error }, icon('alert'))
+        ? el('span', { class: 'err-badge', title: key.last_sync_error }, el('span', { class: 'status-dot' }), 'Sync error')
         : null,
       key.last_synced_at
         ? el('span', { class: 'timestamp' }, formatRelative(key.last_synced_at))
         : el('span', { class: 'timestamp' }, 'never synced'),
-      el('button', { class: 'icon', title: 'Sync', onclick: () => syncKey(key.id) }, icon('refresh')),
-      el('button', { class: 'icon danger-icon', title: 'Delete', onclick: () => deleteKey(key.id) }, icon('close')),
+      el('button', { class: 'icon', title: 'Sync', 'aria-label': 'Sync', onclick: () => syncKey(key.id) }, icon('refresh')),
+      el('button', { class: 'icon danger-icon', title: 'Delete', 'aria-label': 'Delete', onclick: () => deleteKey(key.id) }, icon('close')),
     ),
     owned.length === 0
-      ? el('div', { class: 'empty', style: 'padding:8px' }, 'No upstreams synced yet')
+      ? el('div', { class: 'empty compact' }, 'No upstreams synced yet. Click Sync to fetch proxies for this key.')
       : renderUpstreams(owned),
   );
 }
@@ -661,10 +662,10 @@ function renderUpstreams(rows) {
       el('div', { class: 'upstream-row' },
         el('div', {}, u.country_code || '—'),
         el('div', {}, u.display_name),
-        el('div', { class: 'mono col-host' }, `${u.host}:${u.port}`),
+        el('div', { class: 'col-host' }, el('span', { class: 'code-chip' }, `${u.host}:${u.port}`)),
         el('div', { class: 'col-lat' }, latencyCell(u.last_latency_ms)),
         el('div', { class: 'col-act' },
-          el('button', { class: 'icon', title: 'Replace proxy', onclick: () => openReplaceProxyModal(u) }, icon('swap_horiz')),
+          el('button', { class: 'icon', title: 'Replace proxy', 'aria-label': 'Replace proxy', onclick: () => openReplaceProxyModal(u) }, icon('swap_horiz')),
         ),
       ),
     ),
@@ -677,7 +678,6 @@ function openReplaceProxyModal(u) {
 
   const resultEl = el('div', { class: 'banner', style: 'display:none' });
   const proxySelectEl = el('select', {});
-  proxySelectEl.style.width = '100%';
 
   const radioCountry = el('input', { type: 'radio', name: 'replacewith', value: 'country' });
   radioCountry.checked = true;
@@ -686,7 +686,8 @@ function openReplaceProxyModal(u) {
   const previewBtn = el('button', {}, 'Preview');
   const replaceBtn = el('button', { class: 'primary' }, 'Replace');
 
-  const close = () => { root.innerHTML = ''; };
+  let closeModal = () => { root.innerHTML = ''; };
+  const close = () => closeModal();
 
   const showResult = (msg, isError) => {
     resultEl.textContent = msg;
@@ -768,14 +769,14 @@ function openReplaceProxyModal(u) {
     ),
     el('div', { class: 'field' },
       el('label', {}, 'Replace with'),
-      el('div', { class: 'row', style: 'gap:16px' },
+      el('div', { class: 'row checkbox-group' },
         el('label', { class: 'checkbox-row' }, radioCountry, 'Country'),
         el('label', { class: 'checkbox-row' }, radioAsn, 'ASN'),
       ),
     ),
     el('div', { class: 'field' },
       el('label', {}, 'Selection'),
-      proxySelectEl,
+      selectWrap(proxySelectEl),
     ),
     resultEl,
     el('div', { class: 'buttons' },
@@ -788,7 +789,7 @@ function openReplaceProxyModal(u) {
   setLoading(true);
   proxySelectEl.disabled = true;
 
-  root.appendChild(
+  closeModal = mountModal(root,
     el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
       modal,
     ),
@@ -813,10 +814,10 @@ function usersSection() {
     el('div', { class: 'section-bar' },
       el('h2', {}, 'Users'),
       el('div', { class: 'actions' },
-        el('button', { class: 'icon', title: 'Add user', onclick: () => openAddUserModal() }, icon('add')),
+        el('button', { class: 'icon', title: 'Add user', 'aria-label': 'Add user', onclick: () => openAddUserModal() }, icon('add')),
       ),
     ),
-    el('div', { class: 'section-body', style: 'padding:0' },
+    el('div', { class: 'section-body flush' },
       state.users.length === 0
         ? el('div', { class: 'empty' }, 'No users yet. Click + to add one.')
         : renderUsersTable(),
@@ -836,41 +837,41 @@ function renderUsersTable() {
     return el('tr', {},
       el('td', {}, user.username),
       el('td', {},
-        selectEl(
+        selectWrap(selectEl(
           { onchange: (e) => setMapping(user.username, e.target.value || null) },
           upstreamOptions,
           user.upstream_proxy_id || '',
-        ),
+        )),
       ),
       el('td', {}, rulesButton(user)),
       el('td', {},
-        el('div', { class: 'row', style: 'gap:6px' },
+        el('div', { class: 'row password-cell' },
           revealed ? el('span', { class: 'mono' }, revealed.value) : el('span', { class: 'muted' }, '••••••'),
           el('button', {
-            class: 'icon', title: revealed ? 'Hide' : 'Reveal',
+            class: 'icon', title: revealed ? 'Hide' : 'Reveal', 'aria-label': revealed ? 'Hide password' : 'Reveal password',
             onclick: () => peekPassword(user.username),
           }, revealed ? icon('visibility_off') : icon('visibility')),
         ),
       ),
       el('td', {},
         user.broken
-          ? el('span', { class: 'broken', title: 'Mapping broken — upstream missing or stale' }, icon('alert'))
-          : el('span', { class: 'ok' }, icon('check')),
+          ? el('span', { class: 'status-inline broken', title: 'Mapping broken — upstream missing or stale' }, el('span', { class: 'status-dot' }), 'Broken')
+          : el('span', { class: 'status-inline ok' }, el('span', { class: 'status-dot' }), 'OK'),
       ),
       el('td', { class: 'actions' },
         el('div', { class: 'action-group' },
           el('button', {
-            class: 'icon', title: 'Move up',
+            class: 'icon', title: 'Move up', 'aria-label': 'Move up',
             disabled: idx === 0 ? '' : null,
             onclick: () => moveUser(idx, -1),
           }, icon('arrow_upward')),
           el('button', {
-            class: 'icon', title: 'Move down',
+            class: 'icon', title: 'Move down', 'aria-label': 'Move down',
             disabled: idx === state.users.length - 1 ? '' : null,
             onclick: () => moveUser(idx, +1),
           }, icon('arrow_downward')),
           el('button', {
-            class: 'icon danger-icon', title: 'Delete',
+            class: 'icon danger-icon', title: 'Delete', 'aria-label': 'Delete',
             onclick: () => deleteUser(user.username),
           }, icon('close')),
         ),
@@ -878,16 +879,18 @@ function renderUsersTable() {
     );
   }));
 
-  return el('table', { class: 'user-table' },
-    el('thead', {}, el('tr', {},
-      el('th', {}, 'Username'),
-      el('th', {}, 'Mapped Proxy'),
-      el('th', {}, 'Rules'),
-      el('th', {}, 'Password'),
-      el('th', {}, 'Status'),
-      el('th', { class: 'actions' }, 'Actions'),
-    )),
-    tbody,
+  return el('div', { class: 'table-wrap' },
+    el('table', { class: 'user-table' },
+      el('thead', {}, el('tr', {},
+        el('th', {}, 'Username'),
+        el('th', {}, 'Mapped Proxy'),
+        el('th', {}, 'Rules'),
+        el('th', {}, 'Password'),
+        el('th', {}, 'Status'),
+        el('th', { class: 'actions' }, 'Actions'),
+      )),
+      tbody,
+    ),
   );
 }
 
@@ -897,7 +900,7 @@ function rulesButton(user) {
   const rules = user.rules || [];
   const broken = rules.some((r) => !r.upstream_proxy_id);
   return el('button', {
-    class: 'rules-btn', title: broken ? 'A rule\'s proxy was deleted' : 'Edit domain rules',
+    class: 'rules-btn' + (broken ? ' broken' : ''), title: broken ? 'A rule\'s proxy was deleted' : 'Edit domain rules',
     onclick: () => openRulesModal(user),
   }, broken ? icon('alert', 14) : null, rules.length === 0 ? 'None' : `${rules.length}`);
 }
@@ -927,9 +930,9 @@ function openRulesModal(user) {
     const upstream = selectEl({ 'aria-label': 'Proxy' }, options, rule ? (rule.upstream_proxy_id || '') : '');
     const row = { domain, upstream };
     const node = el('div', { class: 'rule-row' },
-      domain, upstream,
+      domain, selectWrap(upstream),
       el('button', {
-        class: 'icon danger-icon', title: 'Remove rule',
+        class: 'icon danger-icon', title: 'Remove rule', 'aria-label': 'Remove rule',
         onclick: () => { rows.splice(rows.indexOf(row), 1); node.remove(); },
       }, icon('close')),
     );
@@ -938,7 +941,8 @@ function openRulesModal(user) {
   };
   (user.rules || []).forEach(addRow);
 
-  const close = () => { root.innerHTML = ''; };
+  let closeModal = () => { root.innerHTML = ''; };
+  const close = () => closeModal();
   const showErr = (msg) => { errEl.textContent = msg; errEl.style.display = ''; };
   saveBtn.addEventListener('click', async () => {
     const rules = [];
@@ -963,11 +967,11 @@ function openRulesModal(user) {
     }
   });
 
-  root.appendChild(
+  closeModal = mountModal(root,
     el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
       el('div', { class: 'modal' },
         el('h3', {}, `Domain rules — ${user.username}`),
-        el('p', { class: 'muted', style: 'margin:0 0 12px;font-size:12px' },
+        el('p', { class: 'modal-desc' },
           'A rule sends a domain and all its subdomains through another proxy. The longest matching domain wins; everything else uses the mapped proxy.'),
         list,
         el('button', { onclick: () => addRow(null) }, icon('add', 14), ' Add rule'),
@@ -1137,7 +1141,8 @@ function openAddKeyModal() {
   const errEl = el('div', { class: 'banner error', style: 'display:none' });
   const submitBtn = el('button', { class: 'primary' }, 'Add');
 
-  const close = () => { root.innerHTML = ''; };
+  let closeModal = () => { root.innerHTML = ''; };
+  const close = () => closeModal();
   const submit = async () => {
     if (!labelInput.value || !keyInput.value) {
       errEl.textContent = 'Label and key are required'; errEl.style.display = '';
@@ -1156,7 +1161,7 @@ function openAddKeyModal() {
   };
   submitBtn.addEventListener('click', submit);
 
-  root.appendChild(
+  closeModal = mountModal(root,
     el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
       el('div', { class: 'modal' },
         el('h3', {}, 'Add API key'),
@@ -1187,7 +1192,8 @@ function openAddUserModal() {
   const errEl = el('div', { class: 'banner error', style: 'display:none' });
   const submitBtn = el('button', { class: 'primary' }, 'Add');
 
-  const close = () => { root.innerHTML = ''; };
+  let closeModal = () => { root.innerHTML = ''; };
+  const close = () => closeModal();
   const submit = async () => {
     const username = usernameInput.value;
     const password = passwordInput.value;
@@ -1211,13 +1217,13 @@ function openAddUserModal() {
   };
   submitBtn.addEventListener('click', submit);
 
-  root.appendChild(
+  closeModal = mountModal(root,
     el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
       el('div', { class: 'modal' },
         el('h3', {}, 'Add user'),
         el('div', { class: 'field' }, el('label', {}, 'Username'), usernameInput),
         el('div', { class: 'field' }, el('label', {}, 'Password'), passwordInput),
-        el('div', { class: 'field' }, el('label', {}, 'Mapped Proxy'), upstreamSelect),
+        el('div', { class: 'field' }, el('label', {}, 'Mapped Proxy'), selectWrap(upstreamSelect)),
         errEl,
         el('div', { class: 'buttons' },
           el('button', { onclick: close }, 'Cancel'),
@@ -1281,10 +1287,42 @@ const ICONS = {
 
 // icon builds a Feather-style inline SVG node from the trusted ICONS map.
 function icon(name, size) {
-  const s = size || 18;
+  const s = size || 16;
   const wrap = document.createElement('span');
-  wrap.innerHTML = `<svg class="icon-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg>`;
+  wrap.innerHTML = `<svg class="icon-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg>`;
   return wrap.firstElementChild;
+}
+
+// selectWrap pairs a native <select> with an inline currentColor SVG chevron
+// so dropdowns match input styling across light and dark themes.
+function selectWrap(select) {
+  const wrap = document.createElement('span');
+  wrap.className = 'select-wrap';
+  wrap.appendChild(select);
+  const svgWrap = document.createElement('span');
+  svgWrap.innerHTML = '<svg class="select-chevron" aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>';
+  wrap.appendChild(svgWrap.firstElementChild);
+  return wrap;
+}
+
+// mountModal attaches a modal backdrop, closes on Escape, and restores focus.
+function mountModal(root, backdrop) {
+  const prevFocus = document.activeElement;
+  const onKey = (e) => {
+    if (e.key === 'Escape') close();
+  };
+  const close = () => {
+    document.removeEventListener('keydown', onKey);
+    root.innerHTML = '';
+    if (prevFocus && typeof prevFocus.focus === 'function' && document.contains(prevFocus)) {
+      prevFocus.focus();
+    }
+  };
+  document.addEventListener('keydown', onKey);
+  root.appendChild(backdrop);
+  const first = backdrop.querySelector('[autofocus], input, select, button');
+  if (first && typeof first.focus === 'function') first.focus();
+  return close;
 }
 
 // infoTip renders a small info icon that reveals a help bubble on hover or

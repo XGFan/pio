@@ -1,11 +1,13 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="light dark" />
   <title>PIO — Sign in</title>
   <link rel="icon" type="image/png" href="/assets/favicon.png" />
   <link rel="apple-touch-icon" href="/assets/favicon.png" />
+  <link rel="stylesheet" href="/assets/styles/joy/tokens.css" />
   <link rel="stylesheet" href="/assets/style.css" />
 </head>
 <body class="login-page">
@@ -15,7 +17,7 @@
     <form id="login-form" autocomplete="off">
       <label for="password">Password</label>
       <input id="password" name="password" type="password" autocomplete="current-password" autofocus required />
-      <button type="submit" id="submit-btn">Sign in</button>
+      <button type="submit" id="submit-btn" class="primary">Sign in</button>
       <p id="error" class="error" hidden></p>
     </form>
   </main>

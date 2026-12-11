@@ -147,8 +147,12 @@ function renderSubscription(sub, activeProxy) {
       <span class="sub-count" data-count></span>
     </div>
     <div class="sub-actions">
-      <button class="btn btn-icon" data-act="refresh" title="Refresh">↻</button>
-      <button class="btn btn-icon" data-act="remove" title="Remove">✕</button>
+      <button class="btn btn-icon" data-act="refresh" title="Refresh" aria-label="Refresh">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg>
+      </button>
+      <button class="btn btn-icon" data-act="remove" title="Remove" aria-label="Remove">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
     </div>`;
   head.querySelector('[data-host]').textContent = hostLabel(sub.url);
   head.querySelector('[data-count]').textContent =
@@ -198,7 +202,7 @@ async function render() {
   if (!subscription) {
     const empty = document.createElement('div');
     empty.className = 'empty';
-    empty.textContent = 'Add a PIO subscription URL above to get started.';
+    empty.textContent = 'No subscription configured. Add a PIO subscription URL above to get started.';
     els.subs.appendChild(empty);
     return;
   }
