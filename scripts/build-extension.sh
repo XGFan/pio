@@ -22,7 +22,8 @@ EXT_DIR="$REPO_ROOT/extension"
 
 # The extension's runtime files — an explicit allowlist so dev-only files never
 # leak into a published package. This is the full dependency closure:
-#   manifest.json → background.js (no imports) + popup.html
+#   manifest.json → background.js + popup.html
+#   background.js → lib/badge.js
 #   popup.html    → styles/joy/tokens.css + popup.css + popup.js
 #   popup.js      → lib/parse.js
 # Keep it in sync with manifest.json when runtime files are added/renamed.
@@ -34,6 +35,7 @@ FILES=(
   popup.js
   styles/joy/tokens.css
   lib/parse.js
+  lib/badge.js
 )
 
 # Version drives the artifact name; read it straight from the manifest so the
