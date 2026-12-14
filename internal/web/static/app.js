@@ -1458,7 +1458,44 @@ function formatRelative(iso) {
   return new Date(iso).toLocaleString();
 }
 
+// --- Theme ---
+
+// One click moves to the next choice; the icon shows the current one.
+const THEMES = {
+  system: { next: 'light', label: 'Theme: System', icon: '<rect x="2" y="3" width="12" height="8" rx="1.5"/><path d="M5.5 13.5h5M8 11v2.5"/>' },
+  light: { next: 'dark', label: 'Theme: Light', icon: '<circle cx="8" cy="8" r="3"/><path d="M8 1.5v1.5M8 13v1.5M1.5 8H3M13 8h1.5M3.4 3.4l1.05 1.05M11.55 11.55l1.05 1.05M12.6 3.4l-1.05 1.05M4.45 11.55L3.4 12.6"/>' },
+  dark: { next: 'system', label: 'Theme: Dark', icon: '<path d="M13.2 9.8A5.5 5.5 0 0 1 6.2 2.8a5.5 5.5 0 1 0 7 7z"/>' },
+};
+
+function initTheme() {
+  const root = document.documentElement;
+  const btn = document.getElementById('theme-btn');
+  // A saved choice was already put on data-theme by theme.js.
+  let theme = root.dataset.theme || 'system';
+
+  const show = () => {
+    btn.querySelector('svg').innerHTML = THEMES[theme].icon;
+    btn.title = THEMES[theme].label;
+    btn.setAttribute('aria-label', THEMES[theme].label);
+  };
+
+  btn.addEventListener('click', () => {
+    theme = THEMES[theme].next;
+    if (theme === 'system') delete root.dataset.theme;
+    else root.dataset.theme = theme;
+    try {
+      localStorage.setItem('theme', theme);
+    } catch {
+      // Not remembered for the next visit; this one still switches.
+    }
+    show();
+  });
+  show();
+}
+
 // --- Boot ---
+
+initTheme();
 
 document.getElementById('refresh-btn').addEventListener('click', () => refreshAll());
 

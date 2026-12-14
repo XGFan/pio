@@ -222,7 +222,7 @@ func TestLoginAndAssets_UnauthOK(t *testing.T) {
 	srv := newTestServer(t, "secret")
 	h := srv.handler()
 
-	for _, path := range []string{"/login", "/assets/style.css", "/assets/app.js"} {
+	for _, path := range []string{"/login", "/assets/style.css", "/assets/app.js", "/assets/theme.js"} {
 		req := httptest.NewRequest("GET", path, nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
