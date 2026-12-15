@@ -52,7 +52,11 @@
   --joy-input-font: 13px;
   --joy-icon: 16px;
   --joy-sidebar: 240px;
+  --joy-page-max: 1280px;
+  --joy-page-narrow-max: 960px;
+  --joy-page-gutter: 24px;
   --joy-reading-max: 780px;
+  --joy-stream-max: 1080px;
   --joy-duration-fast: 120ms;
   --joy-duration: 180ms;
   --joy-ease: cubic-bezier(0.2, 0, 0, 1);
@@ -225,7 +229,7 @@
   --joy-shadow-dialog: 0 0 0 1px #2e2f34, 0 16px 48px rgba(0, 0, 0, 0.60);
 }
 
-/* 触屏兜底：控件放大到可点的尺寸，输入框字号不小于 16px。data-pointer="coarse" 可在非触屏设备上强制（预览、E2E）。 */
+/* 触屏兜底：控件放大到可点的尺寸，输入框字号不小于 16px，页面留白收到 16px。data-pointer="coarse" 可在非触屏设备上强制（预览、E2E）。 */
 @media (pointer: coarse) {
   :root,
   :host {
@@ -234,6 +238,7 @@
     --joy-control-lg: 48px;
     --joy-row: 44px;
     --joy-input-font: 16px;
+    --joy-page-gutter: 16px;
   }
 }
 
@@ -244,4 +249,5 @@
   --joy-control-lg: 48px;
   --joy-row: 44px;
   --joy-input-font: 16px;
+  --joy-page-gutter: 16px;
 }

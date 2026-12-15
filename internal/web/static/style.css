@@ -250,16 +250,22 @@ label {
 /* --- App bar --- */
 
 .topbar {
-  display: flex;
-  align-items: center;
-  gap: var(--joy-space-4);
   height: var(--joy-header);
-  padding: 0 var(--joy-space-6);
   border-bottom: 1px solid var(--joy-border);
   background: var(--joy-bg);
   position: sticky;
   top: 0;
   z-index: 10;
+}
+.topbar-inner {
+  display: flex;
+  align-items: center;
+  gap: var(--joy-space-4);
+  height: 100%;
+  box-sizing: border-box;
+  max-width: var(--joy-page-max);
+  margin-inline: auto;
+  padding-inline: var(--joy-page-gutter);
 }
 .brand {
   font-size: var(--joy-title);
@@ -271,9 +277,10 @@ label {
 .topbar .actions { display: flex; gap: var(--joy-space-1); }
 
 main#app {
-  max-width: 1280px;
-  margin: 0 auto;
-  padding: var(--joy-space-6) var(--joy-space-6) var(--joy-space-12);
+  box-sizing: border-box;
+  max-width: var(--joy-page-max);
+  margin-inline: auto;
+  padding: var(--joy-space-6) var(--joy-page-gutter) var(--joy-space-12);
 }
 
 /* --- Config row (System | Subscription) --- */
@@ -828,8 +835,8 @@ section { margin-bottom: var(--joy-space-8); }
 /* --- Mobile --- */
 
 @media (max-width: 640px) {
-  .topbar { padding: 0 var(--joy-space-3); gap: var(--joy-space-2); }
-  main#app { padding: var(--joy-space-4) var(--joy-space-3) var(--joy-space-12); }
+  .topbar-inner { gap: var(--joy-space-2); }
+  main#app { padding-top: var(--joy-space-4); }
   .config-row {
     grid-template-columns: 1fr;
     gap: var(--joy-space-6);
