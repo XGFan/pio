@@ -10,18 +10,21 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/XGFan/joy-api/apikit"
 	"github.com/guofan/pio/internal/api"
 	"github.com/guofan/pio/internal/auth"
+	"github.com/guofan/pio/internal/latency"
 	"github.com/guofan/pio/internal/listener"
+	"github.com/guofan/pio/internal/programapi"
 	"github.com/guofan/pio/internal/registry"
 	"github.com/guofan/pio/internal/repo"
 	"github.com/guofan/pio/internal/routing"
-	"github.com/guofan/pio/internal/latency"
 	syncpkg "github.com/guofan/pio/internal/sync"
 	"github.com/guofan/pio/internal/tunnel"
 	"github.com/guofan/pio/internal/web"
@@ -115,6 +118,20 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 	if err != nil {
 		fmt.Fprintf(deps.Stderr, "PIO_BOUND_LISTENERS: %v\n", err)
 		return 2
+	}
+	clientKeys, err := apikit.ParseClientKeys(os.Getenv("CLIENT_API_KEYS"))
+	if err != nil {
+		fmt.Fprintf(deps.Stderr, "CLIENT_API_KEYS: %v\n", err)
+		return 2
+	}
+	apiPort, err := parseAPIPort(os.Getenv("API_PORT"))
+	if err != nil {
+		fmt.Fprintf(deps.Stderr, "API_PORT: %v\n", err)
+		return 2
+	}
+	publicURL := strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/")
+	if publicURL == "" {
+		publicURL = fmt.Sprintf("http://127.0.0.1:%d", apiPort)
 	}
 	// Seed the built-in "default" upstream before hydration so it is always
 	// routable and is a valid FK target for local_users.upstream_proxy_id.
@@ -398,6 +415,32 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 		go func() { defer wg.Done(); _ = webSrv.Serve(runCtx) }()
 	}
 
+	// Program API surface (/v1/* and /openapi.json) on its own listener.
+	progSrv := programapi.New(programapi.Deps{
+		DB:                  db,
+		Core:                core,
+		Registry:            reg,
+		Hub:                 hub,
+		ProxyStatus:         apiSrv.Deps().ProxyStatus,
+		TestAllLatency:      apiSrv.Deps().TestAllLatency,
+		TestUpstreamLatency: apiSrv.Deps().TestUpstreamLatency,
+		Keys:                clientKeys,
+		PublicURL:           publicURL,
+		Logger:              slog.Default(),
+	})
+	progAddr := fmt.Sprintf(":%d", apiPort)
+	progPort, err := progSrv.Bind(progAddr)
+	if err != nil {
+		fmt.Fprintf(deps.Stderr, "program api bind %s: %v\n", progAddr, err)
+		cancelAll()
+		wg.Wait()
+		lset.Stop()
+		return 1
+	}
+	fmt.Fprintf(deps.Stdout, "piod program api: http://0.0.0.0:%d\n", progPort)
+	wg.Add(1)
+	go func() { defer wg.Done(); _ = progSrv.Serve(runCtx) }()
+
 	// Periodic sync goroutine: scans api_keys, kicks syncSvc on each
 	// active key at the configured cadence.
 	syncTickerDone := make(chan struct{})
@@ -489,4 +532,17 @@ func splitList(v string) []string {
 		}
 	}
 	return out
+}
+
+// parseAPIPort parses API_PORT, defaulting to programapi.DefaultPort (9091).
+func parseAPIPort(raw string) (int, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return programapi.DefaultPort, nil
+	}
+	port, err := strconv.Atoi(s)
+	if err != nil || port < 1 || port > 65535 {
+		return 0, fmt.Errorf("invalid port %q (want 1-65535)", raw)
+	}
+	return port, nil
 }

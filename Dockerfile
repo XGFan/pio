@@ -29,6 +29,7 @@ RUN mkdir -p /data && chown -R appuser:appgroup /app /data
 USER appuser
 
 EXPOSE 9090
+EXPOSE 9091
 EXPOSE 8080
 
 ENTRYPOINT ["/app/piod"]

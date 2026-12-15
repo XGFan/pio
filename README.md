@@ -155,6 +155,9 @@ piod run     [--data-dir=<path>] [--web-bind=<addr>] [--web-password=<s>]
 | `PIO_BOUND_LISTENERS` | Comma-separated `addr=username` bound listeners, e.g. `0.0.0.0:8081=chrome-cdp`. An invalid value fails startup. See [Bound listeners](#bound-listeners). |
 | `PIO_WEB_TRUSTED_HOSTS` | Comma-separated hostnames; in `forward-auth` mode the identity header is honoured only when the request's Host is one of them (e.g. `pio.example.com`). Defeats DNS-rebinding pages that reach the panel through a proxy. Unset: any Host. |
 | `PIO_API_TOKEN` | When set, the web server's `/api/v1/*` also accepts requests carrying `X-Api-Token: <token>`, for headless callers. Unset: off. |
+| `API_PORT` | Program API listener port serving `/v1/*` and `GET /openapi.json` (default `9091`). |
+| `CLIENT_API_KEYS` | Comma-separated `name:key` Bearer keys for the program API (`/v1/*`). Unset: `/v1/*` returns 404. Invalid syntax fails startup. |
+| `PUBLIC_URL` | Public base URL written into OpenAPI `servers` on the program API (e.g. `https://pio.example.com`). |
 
 ### Data directory & secrets
 
