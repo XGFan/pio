@@ -304,18 +304,7 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 		for _, u := range ups {
 			list = append(list, *u)
 		}
-		results := latency.RunBatch(ctx, mgr, list, 10)
-		now := time.Now().UTC()
-		out := make([]api.LatencyResult, 0, len(results))
-		for _, r := range results {
-			ms := -1
-			if r.OK {
-				ms = r.LatencyMS
-			}
-			_ = repo.UpdateUpstreamLatency(ctx, db, r.UpstreamID, ms, now)
-			out = append(out, api.LatencyResult{UpstreamID: r.UpstreamID, OK: r.OK, LatencyMS: r.LatencyMS})
-		}
-		return out, nil
+		return persistLatency(ctx, db, latency.RunBatch(ctx, mgr, list, 10))
 	}
 	// Single-upstream probe: same persistence contract as the batch above
 	// (-1 records a failed probe), just scoped to one id so the UI can test a
@@ -329,14 +318,11 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 		if !ok {
 			return nil, repo.ErrNotFound
 		}
-		results := latency.RunBatch(ctx, mgr, []repo.ResolvedUpstream{*up}, 1)
-		r := results[0]
-		ms := -1
-		if r.OK {
-			ms = r.LatencyMS
+		out, err := persistLatency(ctx, db, latency.RunBatch(ctx, mgr, []repo.ResolvedUpstream{*up}, 1))
+		if err != nil {
+			return nil, err
 		}
-		_ = repo.UpdateUpstreamLatency(ctx, db, r.UpstreamID, ms, time.Now().UTC())
-		return &api.LatencyResult{UpstreamID: r.UpstreamID, OK: r.OK, LatencyMS: r.LatencyMS}, nil
+		return &out[0], nil
 	}
 	apiSrv.Deps().WebshareReplaceOptions = func(ctx context.Context, keyID int64) (*api.ReplaceOptions, error) {
 		cfg, err := syncSvc.WebshareConfig(ctx, keyID)
@@ -529,6 +515,28 @@ func splitList(v string) []string {
 		}
 	}
 	return out
+}
+
+// persistLatency records probe results (-1 marks a failed probe) and returns
+// them in API form. RunBatch reports probes cut short by ctx as plain failures,
+// so a done ctx returns its error and writes nothing.
+func persistLatency(ctx context.Context, db repo.ExecCtx, results []latency.Result) ([]api.LatencyResult, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	out := make([]api.LatencyResult, 0, len(results))
+	for _, r := range results {
+		ms := -1
+		if r.OK {
+			ms = r.LatencyMS
+		}
+		if err := repo.UpdateUpstreamLatency(ctx, db, r.UpstreamID, ms, now); err != nil {
+			return nil, fmt.Errorf("save latency of %s: %w", r.UpstreamID, err)
+		}
+		out = append(out, api.LatencyResult{UpstreamID: r.UpstreamID, OK: r.OK, LatencyMS: r.LatencyMS})
+	}
+	return out, nil
 }
 
 // parseAPIPort parses API_PORT, defaulting to programapi.DefaultPort (9091).
