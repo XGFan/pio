@@ -32,5 +32,8 @@ EXPOSE 9090
 EXPOSE 9091
 EXPOSE 8080
 
+# The program API binds loopback by default; the container must expose it.
+ENV API_BIND=0.0.0.0
+
 ENTRYPOINT ["/app/piod"]
 CMD ["run", "--data-dir", "/data", "--web-bind", "0.0.0.0:9090"]

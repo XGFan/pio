@@ -129,6 +129,11 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 		fmt.Fprintf(deps.Stderr, "API_PORT: %v\n", err)
 		return 2
 	}
+	progAddr, err := programAPIAddr(os.Getenv("API_BIND"), apiPort)
+	if err != nil {
+		fmt.Fprintf(deps.Stderr, "API_BIND: %v\n", err)
+		return 2
+	}
 	publicURL := strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_URL")), "/")
 	if publicURL == "" {
 		publicURL = fmt.Sprintf("http://127.0.0.1:%d", apiPort)
@@ -411,16 +416,14 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 		PublicURL:           publicURL,
 		Logger:              slog.Default(),
 	})
-	progAddr := fmt.Sprintf(":%d", apiPort)
-	progPort, err := progSrv.Bind(progAddr)
-	if err != nil {
+	if _, err := progSrv.Bind(progAddr); err != nil {
 		fmt.Fprintf(deps.Stderr, "program api bind %s: %v\n", progAddr, err)
 		cancelAll()
 		wg.Wait()
 		lset.Stop()
 		return 1
 	}
-	fmt.Fprintf(deps.Stdout, "piod program api: http://0.0.0.0:%d\n", progPort)
+	fmt.Fprintf(deps.Stdout, "piod program api: http://%s\n", progAddr)
 	wg.Add(1)
 	go func() { defer wg.Done(); _ = progSrv.Serve(runCtx) }()
 
@@ -537,6 +540,20 @@ func persistLatency(ctx context.Context, db repo.ExecCtx, results []latency.Resu
 		out = append(out, api.LatencyResult{UpstreamID: r.UpstreamID, OK: r.OK, LatencyMS: r.LatencyMS})
 	}
 	return out, nil
+}
+
+// programAPIAddr joins API_BIND (a host, default 127.0.0.1) with API_PORT.
+// Loopback by default so a bare `piod run` (the Mac app) keeps the program
+// API off the LAN; the Docker image sets API_BIND=0.0.0.0.
+func programAPIAddr(rawBind string, port int) (string, error) {
+	host := strings.TrimSpace(rawBind)
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	if strings.Contains(host, ":") && net.ParseIP(host) == nil {
+		return "", fmt.Errorf("invalid host %q (want a host or IP, without port)", rawBind)
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port)), nil
 }
 
 // parseAPIPort parses API_PORT, defaulting to programapi.DefaultPort (9091).
