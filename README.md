@@ -154,7 +154,6 @@ piod run     [--data-dir=<path>] [--web-bind=<addr>] [--web-password=<s>]
 | `PIO_UDP_ADVERTISE_HOST` | IP or hostname returned to clients as the UDP relay address. Unset: the address the client connected to. |
 | `PIO_BOUND_LISTENERS` | Comma-separated `addr=username` bound listeners, e.g. `0.0.0.0:8081=chrome-cdp`. An invalid value fails startup. See [Bound listeners](#bound-listeners). |
 | `PIO_WEB_TRUSTED_HOSTS` | Comma-separated hostnames; in `forward-auth` mode the identity header is honoured only when the request's Host is one of them (e.g. `pio.example.com`). Defeats DNS-rebinding pages that reach the panel through a proxy. Unset: any Host. |
-| `PIO_API_TOKEN` | When set, the web server's `/api/v1/*` also accepts requests carrying `X-Api-Token: <token>`, for headless callers. Unset: off. |
 | `API_PORT` | Program API listener port serving `/v1/*` and `GET /openapi.json` (default `9091`). |
 | `CLIENT_API_KEYS` | Comma-separated `name:key` Bearer keys for the program API (`/v1/*`). Unset: `/v1/*` returns 404. Invalid syntax fails startup. |
 | `PUBLIC_URL` | Public base URL written into OpenAPI `servers` on the program API (e.g. `https://pio.example.com`). |
@@ -255,19 +254,6 @@ PUT /api/v1/users/{username}/rules
 `upstream_proxy_id` is `null` for a broken rule in GET; PUT requires every rule
 to name an existing upstream (`default` included). `GET /api/v1/users` also
 returns each user's `rules`.
-
-Headless callers authenticate with `X-Api-Token` when `PIO_API_TOKEN` is set:
-
-```sh
-curl -X PUT http://pio:9090/api/v1/users/chrome-cdp/rules \
-  -H "X-Api-Token: $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"rules":[{"domain":"jable.tv","upstream_proxy_id":"default"}]}'
-```
-
-The token grants the full admin API. In forward-auth mode, anyone who can
-reach the web port directly can also forge the identity header (unless
-`PIO_WEB_TRUSTED_HOSTS` pins the Host), so restrict who can reach that port
-either way.
 
 ## Bound listeners
 

@@ -380,9 +380,6 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 			TrustedHosts: splitList(os.Getenv("PIO_WEB_TRUSTED_HOSTS")),
 			APIHandler:          apiSrv.Handler(),
 			SubscriptionHandler: apiSrv.SubscriptionHandler(),
-			// Headless callers authenticate /api/v1/* with X-Api-Token;
-			// empty leaves the feature off.
-			APIToken: os.Getenv("PIO_API_TOKEN"),
 		})
 		if err != nil {
 			fmt.Fprintf(deps.Stderr, "web: %v\n", err)

@@ -556,53 +556,61 @@ func TestIsLoopbackBind(t *testing.T) {
 	}
 }
 
-// TestAPIToken covers the X-Api-Token bypass of requireAuthAPI in both auth
-// modes: only the exact configured token passes, and an unset token never
-// matches (not even an empty header).
-func TestAPIToken(t *testing.T) {
-	modes := map[string]Options{
-		"password":     {Password: "secret"},
-		"forward-auth": {AuthMode: AuthModeForwardAuth},
+// TestXApiTokenRejected verifies that the retired X-Api-Token header is no
+// longer accepted on the web server in either auth mode, and unauthenticated
+// requests receive the normal web unauthenticated response (401 JSON for
+// /api/v1/*; 302 to /login in password mode or 401 in forward-auth mode for
+// HTML routes).
+func TestXApiTokenRejected(t *testing.T) {
+	t.Setenv("PIO_API_TOKEN", "tok")
+
+	modes := map[string]struct {
+		opts         Options
+		wantHTMLCode int
+		wantLocation string
+	}{
+		"password": {
+			opts:         Options{Password: "secret"},
+			wantHTMLCode: http.StatusFound,
+			wantLocation: "/login",
+		},
+		"forward-auth": {
+			opts:         Options{AuthMode: AuthModeForwardAuth},
+			wantHTMLCode: http.StatusUnauthorized,
+		},
 	}
-	for mode, base := range modes {
-		get := func(t *testing.T, token string, hdr map[string][]string) int {
-			t.Helper()
-			opts := base
+	for mode, tc := range modes {
+		t.Run(mode, func(t *testing.T) {
+			opts := tc.opts
 			opts.Bind = "127.0.0.1:0"
 			opts.APIHandler = stubAPIHandler(`[]`)
-			opts.APIToken = token
 			srv, err := New(opts)
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
-			req := httptest.NewRequest("GET", "/api/v1/users", nil)
-			for k, v := range hdr {
-				req.Header[k] = v
+			h := srv.handler()
+
+			apiReq := httptest.NewRequest("GET", "/api/v1/users", nil)
+			apiReq.Header.Set("X-Api-Token", "tok")
+			apiRec := httptest.NewRecorder()
+			h.ServeHTTP(apiRec, apiReq)
+			if apiRec.Code != http.StatusUnauthorized {
+				t.Fatalf("/api/v1/users with X-Api-Token: got %d, want 401", apiRec.Code)
 			}
-			rec := httptest.NewRecorder()
-			srv.handler().ServeHTTP(rec, req)
-			return rec.Code
-		}
-		t.Run(mode+"/correct token", func(t *testing.T) {
-			if got := get(t, "tok", map[string][]string{"X-Api-Token": {"tok"}}); got != http.StatusOK {
-				t.Fatalf("got %d, want 200", got)
+			var body map[string]string
+			if err := json.Unmarshal(apiRec.Body.Bytes(), &body); err != nil || body["error"] != "unauthorized" {
+				t.Fatalf("/api/v1/users body = %q, want JSON unauthorized", apiRec.Body.String())
 			}
-		})
-		t.Run(mode+"/wrong token", func(t *testing.T) {
-			if got := get(t, "tok", map[string][]string{"X-Api-Token": {"nope"}}); got != http.StatusUnauthorized {
-				t.Fatalf("got %d, want 401", got)
+
+			htmlReq := httptest.NewRequest("GET", "/app", nil)
+			htmlReq.Header.Set("X-Api-Token", "tok")
+			htmlRec := httptest.NewRecorder()
+			h.ServeHTTP(htmlRec, htmlReq)
+			if htmlRec.Code != tc.wantHTMLCode {
+				t.Fatalf("/app with X-Api-Token: got %d, want %d", htmlRec.Code, tc.wantHTMLCode)
 			}
-		})
-		t.Run(mode+"/missing token", func(t *testing.T) {
-			if got := get(t, "tok", nil); got != http.StatusUnauthorized {
-				t.Fatalf("got %d, want 401", got)
-			}
-		})
-		t.Run(mode+"/token unset", func(t *testing.T) {
-			for _, v := range []string{"", "tok"} {
-				if got := get(t, "", map[string][]string{"X-Api-Token": {v}}); got != http.StatusUnauthorized {
-					t.Fatalf("header %q: got %d, want 401", v, got)
-				}
+			if tc.wantLocation != "" && htmlRec.Header().Get("Location") != tc.wantLocation {
+				t.Fatalf("/app Location = %q, want %q", htmlRec.Header().Get("Location"), tc.wantLocation)
 			}
 		})
 	}
@@ -611,13 +619,11 @@ func TestAPIToken(t *testing.T) {
 // TestForwardAuth_TrustedHosts: with TrustedHosts set, the identity header is
 // honoured only for listed Hosts (port ignored, any case), so a DNS-rebound
 // page that reaches the panel under its own hostname can't forge a session.
-// A token still works under any Host.
 func TestForwardAuth_TrustedHosts(t *testing.T) {
 	srv, err := New(Options{
 		Bind:         "127.0.0.1:0",
 		AuthMode:     AuthModeForwardAuth,
 		TrustedHosts: []string{"pio.test4x.com"},
-		APIToken:     "tok",
 		APIHandler:   stubAPIHandler(`[]`),
 	})
 	if err != nil {
@@ -625,26 +631,22 @@ func TestForwardAuth_TrustedHosts(t *testing.T) {
 	}
 	h := srv.handler()
 	cases := []struct {
-		host, token string
-		want        int
+		host string
+		want int
 	}{
-		{"pio.test4x.com", "", http.StatusOK},
-		{"PIO.test4x.com:443", "", http.StatusOK},
-		{"evil.example:9090", "", http.StatusUnauthorized},
-		{"10.42.0.141:9090", "", http.StatusUnauthorized},
-		{"evil.example", "tok", http.StatusOK},
+		{"pio.test4x.com", http.StatusOK},
+		{"PIO.test4x.com:443", http.StatusOK},
+		{"evil.example:9090", http.StatusUnauthorized},
+		{"10.42.0.141:9090", http.StatusUnauthorized},
 	}
 	for _, c := range cases {
 		req := httptest.NewRequest("GET", "/api/v1/users", nil)
 		req.Host = c.host
 		req.Header.Set("Remote-Email", "alice@example.com")
-		if c.token != "" {
-			req.Header.Set("X-Api-Token", c.token)
-		}
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != c.want {
-			t.Errorf("Host %q token %q: got %d, want %d", c.host, c.token, rec.Code, c.want)
+			t.Errorf("Host %q: got %d, want %d", c.host, rec.Code, c.want)
 		}
 	}
 }

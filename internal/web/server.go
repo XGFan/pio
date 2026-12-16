@@ -61,11 +61,7 @@ type Options struct {
 	// as unauthenticated even if it carries the identity header: that is what
 	// a DNS-rebound page reaching the panel through a proxy would send.
 	TrustedHosts []string
-	APIHandler   http.Handler
-	// APIToken, when non-empty, lets scripts call /api/v1/* by sending it in
-	// the X-Api-Token header instead of a session cookie or forward-auth
-	// identity. Empty disables token auth. HTML routes ignore it.
-	APIToken string
+	APIHandler http.Handler
 	// SubscriptionHandler, when non-nil, is mounted at GET /subscription
 	// OUTSIDE the auth middleware — it authenticates via its own ?password=
 	// query parameter only, so proxy clients can fetch it without a session.
@@ -289,21 +285,12 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 // handshake, in forward-auth mode the proxy injects the identity header.
 func (s *Server) requireAuthAPI(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.authenticated(r) && !s.apiTokenOK(r) {
+		if !s.authenticated(r) {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
 		next.ServeHTTP(w, r)
 	})
-}
-
-// apiTokenOK reports whether the request carries the configured API token.
-// An unset token never matches, so an empty header can't pass.
-func (s *Server) apiTokenOK(r *http.Request) bool {
-	if s.opts.APIToken == "" {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Api-Token")), []byte(s.opts.APIToken)) == 1
 }
 
 // authenticated reports whether the request is authenticated under the active
