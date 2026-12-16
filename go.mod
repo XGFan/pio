@@ -3,7 +3,7 @@ module github.com/guofan/pio
 go 1.26.10
 
 require (
-	github.com/XGFan/joy-api v0.0.0-20261215165422-ee781ffa6f40
+	github.com/XGFan/joy-api v0.0.0-20261216041643-7f9e542dccd7
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/go-chi/chi/v5 v5.5.0
 	github.com/gorilla/websocket v1.5.3
