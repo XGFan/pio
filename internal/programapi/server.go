@@ -666,7 +666,7 @@ func (s *Server) replaceUserRules(ctx context.Context, in *replaceUserRulesInput
 			if c.Protocol != "http" && c.Protocol != "socks5" {
 				return false
 			}
-			id, rule, ok := newUser.RouteFor(routing.TargetHost(c.Target))
+			id, rule, ok := newUser.RouteForTarget(c.Target)
 			return !ok || id != c.UpstreamID || (rule == "") != (c.Rule == "")
 		})
 	}

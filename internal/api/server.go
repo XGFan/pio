@@ -642,7 +642,7 @@ func (s *Server) putUserRules(w http.ResponseWriter, r *http.Request) {
 		if c.Protocol != "http" && c.Protocol != "socks5" {
 			return false
 		}
-		id, rule, ok := newUser.RouteFor(routing.TargetHost(c.Target))
+		id, rule, ok := newUser.RouteForTarget(c.Target)
 		return !ok || id != c.UpstreamID || (rule == "") != (c.Rule == "")
 	})
 	out := ruleDTOs(specs)

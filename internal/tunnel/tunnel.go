@@ -146,7 +146,7 @@ type Hop struct {
 // a fallback to the default.
 func (r *Route) For(target string) (Hop, error) {
 	if r.user != nil {
-		if rule := r.user.MatchRule(routing.TargetHost(target)); rule != nil {
+		if rule := r.user.MatchTarget(target); rule != nil {
 			if rule.Broken || rule.Upstream == nil {
 				return Hop{}, ErrBrokenMapping
 			}
@@ -174,7 +174,10 @@ func (m *Manager) Stale(r *Route, hop Hop, target string) bool {
 	if !ok {
 		return true
 	}
-	id, rule, ok := u.RouteFor(routing.TargetHost(target))
+	if u == r.user {
+		return false
+	}
+	id, rule, ok := u.RouteForTarget(target)
 	return !ok || id != hop.Upstream.ID || rule != hop.Rule
 }
 

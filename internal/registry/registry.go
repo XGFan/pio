@@ -153,18 +153,32 @@ func (r *ConnectionRegistry) CloseByUsername(username string) int {
 // true and returns the count. Used after a user's domain rules change to close
 // exactly the connections whose route changed.
 func (r *ConnectionRegistry) CloseWhere(username string, pred func(Snapshot) bool) int {
+	type candidate struct {
+		snap   Snapshot
+		cancel context.CancelFunc
+	}
 	r.mu.RLock()
-	var cancels []context.CancelFunc
+	var candidates []candidate
 	for _, c := range r.conns {
-		if c.Username == username && pred(c.snapshot()) {
-			cancels = append(cancels, c.CancelFunc)
+		if c.Username == username {
+			candidates = append(candidates, candidate{
+				snap:   c.snapshot(),
+				cancel: c.CancelFunc,
+			})
 		}
 	}
 	r.mu.RUnlock()
-	for _, cancel := range cancels {
-		cancel()
+
+	closed := 0
+	for _, cand := range candidates {
+		if pred(cand.snap) {
+			if cand.cancel != nil {
+				cand.cancel()
+			}
+			closed++
+		}
 	}
-	return len(cancels)
+	return closed
 }
 
 // Snapshot returns a flat copy of every active connection's metadata.

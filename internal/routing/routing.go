@@ -70,6 +70,7 @@ type ResolvedUser struct {
 	// rebuild re-resolves RuleSpecs so an edited or vanished upstream shows up.
 	RuleSpecs []model.UserRule
 	Rules     []ResolvedRule
+	ruleIndex *ruleIndex
 }
 
 // DisplayNameRoute is one (display name → upstream) entry the universal-
@@ -212,13 +213,15 @@ func (c *Core) Hydrate(ctx context.Context) error {
 
 	resolved := make(map[string]*ResolvedUser, len(users))
 	for _, u := range users {
+		resolvedRules, ruleIdx := resolveRules(rules[u.Username], upstreams)
 		ru := &ResolvedUser{
 			Username:      u.Username,
 			PasswordPlain: u.PasswordPlain,
 			Broken:        u.Broken,
 			CancelGroup:   NewCancelGroup(),
 			RuleSpecs:     rules[u.Username],
-			Rules:         resolveRules(rules[u.Username], upstreams),
+			Rules:         resolvedRules,
+			ruleIndex:     ruleIdx,
 		}
 		if u.UpstreamProxyID != nil {
 			ru.UpstreamID = *u.UpstreamProxyID

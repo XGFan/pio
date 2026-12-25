@@ -51,6 +51,7 @@ func (c *Core) SwapUserMapping(ctx context.Context, username string, newUpstream
 			CancelGroup:   NewCancelGroup(),
 			RuleSpecs:     oldUser.RuleSpecs,
 			Rules:         oldUser.Rules,
+			ruleIndex:     oldUser.ruleIndex,
 		}
 	} else {
 		newUp, ok := cur.Upstreams[newUpstreamID]
@@ -67,6 +68,7 @@ func (c *Core) SwapUserMapping(ctx context.Context, username string, newUpstream
 			CancelGroup:   NewCancelGroup(),
 			RuleSpecs:     oldUser.RuleSpecs,
 			Rules:         oldUser.Rules,
+			ruleIndex:     oldUser.ruleIndex,
 		}
 		dbUpstreamID = &newUp.ID
 	}
@@ -147,13 +149,15 @@ func (c *Core) RebuildAfterSync(ctx context.Context, onMappingBroken func(userna
 	var nowBroken []brokenInfo
 	for username, ru := range cur.Users {
 		wasBroken := ru.Broken
+		resolvedRules, ruleIdx := resolveRules(ru.RuleSpecs, upstreams)
 		nru := &ResolvedUser{
 			Username:      ru.Username,
 			PasswordPlain: ru.PasswordPlain,
 			Broken:        false,
 			CancelGroup:   ru.CancelGroup, // keep — only swap CG for users whose mapping CHANGES
 			RuleSpecs:     ru.RuleSpecs,
-			Rules:         resolveRules(ru.RuleSpecs, upstreams),
+			Rules:         resolvedRules,
+			ruleIndex:     ruleIdx,
 		}
 		if ru.UpstreamID != "" {
 			nru.UpstreamID = ru.UpstreamID
@@ -235,13 +239,15 @@ func (c *Core) RebuildForUpstreamChange(ctx context.Context, changedID string, o
 	newUsers := make(map[string]*ResolvedUser, len(cur.Users))
 	var rotated []brokenInfo
 	for username, ru := range cur.Users {
+		resolvedRules, ruleIdx := resolveRules(ru.RuleSpecs, upstreams)
 		nru := &ResolvedUser{
 			Username:      ru.Username,
 			PasswordPlain: ru.PasswordPlain,
 			UpstreamID:    ru.UpstreamID,
 			CancelGroup:   ru.CancelGroup, // default: keep
 			RuleSpecs:     ru.RuleSpecs,
-			Rules:         resolveRules(ru.RuleSpecs, upstreams),
+			Rules:         resolvedRules,
+			ruleIndex:     ruleIdx,
 		}
 		if ru.UpstreamID != "" {
 			if up, ok := upstreams[ru.UpstreamID]; ok {
