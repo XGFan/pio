@@ -2,6 +2,7 @@ package repo
 
 import (
 	"context"
+	"crypto/cipher"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -98,14 +99,82 @@ func scanUpstream(row interface {
 	return encPwd, nil
 }
 
+const updateUpstreamLatencySQL = `UPDATE upstream_proxies SET last_latency_ms = ?, last_latency_at = ? WHERE id = ?`
+
+// LatencyUpdate is one row's latency probe outcome for batch persistence.
+// LatencyMS >= 0 records a measured latency; LatencyMS = -1 marks a failed probe.
+type LatencyUpdate struct {
+	UpstreamID string
+	LatencyMS  int
+}
+
 // UpdateUpstreamLatency records the result of a latency probe: ms >= 0 for a
 // measured latency, ms = -1 for a failed probe. at is the probe time.
 func UpdateUpstreamLatency(ctx context.Context, db ExecCtx, id string, ms int, at time.Time) error {
-	_, err := db.ExecContext(ctx,
-		`UPDATE upstream_proxies SET last_latency_ms = ?, last_latency_at = ? WHERE id = ?`,
-		ms, at, id,
-	)
+	_, err := db.ExecContext(ctx, updateUpstreamLatencySQL, ms, at, id)
 	return err
+}
+
+// UpdateUpstreamLatencyBatch records multiple latency probe results inside one
+// SQLite transaction with a single prepared statement. If any write fails, the
+// transaction is rolled back so partial updates are not committed.
+func UpdateUpstreamLatencyBatch(ctx context.Context, db *sql.DB, updates []LatencyUpdate, at time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if len(updates) == 0 {
+		return nil
+	}
+	if len(updates) == 1 {
+		u := updates[0]
+		if err := UpdateUpstreamLatency(ctx, db, u.UpstreamID, u.LatencyMS, at); err != nil {
+			return fmt.Errorf("save latency of %s: %w", u.UpstreamID, err)
+		}
+		return nil
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmt, err := tx.PrepareContext(ctx, updateUpstreamLatencySQL)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+
+	for _, u := range updates {
+		if _, err := stmt.ExecContext(ctx, u.LatencyMS, at, u.UpstreamID); err != nil {
+			return fmt.Errorf("save latency of %s: %w", u.UpstreamID, err)
+		}
+	}
+	if err := stmt.Close(); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// GetResolvedUpstream returns one upstream_proxies row by stable ID with its
+// password decrypted when non-empty. Returns ErrNotFound if no row matches id.
+func GetResolvedUpstream(ctx context.Context, db *sql.DB, masterKey []byte, id string) (*ResolvedUpstream, error) {
+	row := db.QueryRowContext(ctx, `SELECT `+upstreamSelectCols+` FROM upstream_proxies WHERE id = ?`, id)
+	u := &ResolvedUpstream{}
+	enc, err := scanUpstream(row, &u.UpstreamProxy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(enc) > 0 {
+		pt, err := crypto.Decrypt(masterKey, enc, crypto.ColumnAAD(upstreamPasswordAAD))
+		if err != nil {
+			return nil, fmt.Errorf("decrypt upstream %s: %w", u.ID, err)
+		}
+		u.Password = string(pt)
+	}
+	return u, nil
 }
 
 // ListAllResolvedUpstreams reads every upstream_proxies row, decrypts the
@@ -119,6 +188,8 @@ func ListAllResolvedUpstreams(ctx context.Context, db *sql.DB, masterKey []byte)
 	}
 	defer rows.Close()
 	out := make(map[string]*ResolvedUpstream)
+	var aead cipher.AEAD
+	aad := crypto.ColumnAAD(upstreamPasswordAAD)
 	for rows.Next() {
 		u := &ResolvedUpstream{}
 		enc, err := scanUpstream(rows, &u.UpstreamProxy)
@@ -128,7 +199,13 @@ func ListAllResolvedUpstreams(ctx context.Context, db *sql.DB, masterKey []byte)
 		// An empty ciphertext means "no password" (manual proxies may omit
 		// upstream auth entirely). Skip decrypt in that case.
 		if len(enc) > 0 {
-			pt, err := crypto.Decrypt(masterKey, enc, crypto.ColumnAAD(upstreamPasswordAAD))
+			if aead == nil {
+				aead, err = crypto.NewGCM(masterKey)
+				if err != nil {
+					return nil, fmt.Errorf("decrypt upstream %s: %w", u.ID, err)
+				}
+			}
+			pt, err := crypto.DecryptWithGCM(aead, enc, aad)
 			if err != nil {
 				return nil, fmt.Errorf("decrypt upstream %s: %w", u.ID, err)
 			}

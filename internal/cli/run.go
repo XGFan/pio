@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
@@ -315,13 +316,9 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 	// (-1 records a failed probe), just scoped to one id so the UI can test a
 	// freshly added manual proxy without probing every synced upstream.
 	apiSrv.Deps().TestUpstreamLatency = func(ctx context.Context, upstreamID string) (*api.LatencyResult, error) {
-		ups, err := repo.ListAllResolvedUpstreams(ctx, db, masterKey)
+		up, err := repo.GetResolvedUpstream(ctx, db, masterKey, upstreamID)
 		if err != nil {
 			return nil, err
-		}
-		up, ok := ups[upstreamID]
-		if !ok {
-			return nil, repo.ErrNotFound
 		}
 		out, err := persistLatency(ctx, db, latency.RunBatch(ctx, mgr, []repo.ResolvedUpstream{*up}, 1))
 		if err != nil {
@@ -520,24 +517,27 @@ func splitList(v string) []string {
 	return out
 }
 
-// persistLatency records probe results (-1 marks a failed probe) and returns
-// them in API form. RunBatch reports probes cut short by ctx as plain failures,
-// so a done ctx returns its error and writes nothing.
-func persistLatency(ctx context.Context, db repo.ExecCtx, results []latency.Result) ([]api.LatencyResult, error) {
+// persistLatency records probe results (-1 marks a failed probe) in a single
+// SQLite transaction and returns them in API form. RunBatch reports probes cut
+// short by ctx as plain failures, so a done ctx returns its error and writes
+// nothing.
+func persistLatency(ctx context.Context, db *sql.DB, results []latency.Result) ([]api.LatencyResult, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
-	out := make([]api.LatencyResult, 0, len(results))
-	for _, r := range results {
+	updates := make([]repo.LatencyUpdate, len(results))
+	out := make([]api.LatencyResult, len(results))
+	for i, r := range results {
 		ms := -1
 		if r.OK {
 			ms = r.LatencyMS
 		}
-		if err := repo.UpdateUpstreamLatency(ctx, db, r.UpstreamID, ms, now); err != nil {
-			return nil, fmt.Errorf("save latency of %s: %w", r.UpstreamID, err)
-		}
-		out = append(out, api.LatencyResult{UpstreamID: r.UpstreamID, OK: r.OK, LatencyMS: r.LatencyMS})
+		updates[i] = repo.LatencyUpdate{UpstreamID: r.UpstreamID, LatencyMS: ms}
+		out[i] = api.LatencyResult{UpstreamID: r.UpstreamID, OK: r.OK, LatencyMS: r.LatencyMS}
+	}
+	if err := repo.UpdateUpstreamLatencyBatch(ctx, db, updates, now); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

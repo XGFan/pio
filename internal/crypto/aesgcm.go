@@ -27,13 +27,10 @@ func ColumnAAD(columnName string) []byte {
 // ErrInvalidKey is returned by Encrypt/Decrypt when the master key is not 32 bytes.
 var ErrInvalidKey = errors.New("crypto: master key must be 32 bytes (AES-256)")
 
-// Encrypt seals plaintext with AES-256-GCM using key (32 bytes). Output layout:
-//
-//	nonce(12) || ciphertext || tag(16)
-//
-// AAD is required and bound to the ciphertext; supplying a different AAD at
-// Decrypt time produces an authentication failure.
-func Encrypt(key, plaintext, aad []byte) ([]byte, error) {
+// NewGCM initializes an AES-256-GCM AEAD cipher from a 32-byte key so callers
+// processing multiple values (such as a full table scan) can reuse the key
+// schedule instead of rebuilding it per row.
+func NewGCM(key []byte) (cipher.AEAD, error) {
 	if len(key) != 32 {
 		return nil, ErrInvalidKey
 	}
@@ -44,6 +41,20 @@ func Encrypt(key, plaintext, aad []byte) ([]byte, error) {
 	aead, err := cipher.NewGCM(block)
 	if err != nil {
 		return nil, fmt.Errorf("gcm new: %w", err)
+	}
+	return aead, nil
+}
+
+// Encrypt seals plaintext with AES-256-GCM using key (32 bytes). Output layout:
+//
+//	nonce(12) || ciphertext || tag(16)
+//
+// AAD is required and bound to the ciphertext; supplying a different AAD at
+// Decrypt time produces an authentication failure.
+func Encrypt(key, plaintext, aad []byte) ([]byte, error) {
+	aead, err := NewGCM(key)
+	if err != nil {
+		return nil, err
 	}
 	nonce := make([]byte, aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
@@ -55,21 +66,9 @@ func Encrypt(key, plaintext, aad []byte) ([]byte, error) {
 	return out, nil
 }
 
-// Decrypt reverses Encrypt. It returns an error if the AAD does not match
-// the value supplied at encryption time, if the ciphertext is truncated,
-// or if any byte (including the tag) has been modified.
-func Decrypt(key, blob, aad []byte) ([]byte, error) {
-	if len(key) != 32 {
-		return nil, ErrInvalidKey
-	}
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, fmt.Errorf("aes new cipher: %w", err)
-	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("gcm new: %w", err)
-	}
+// DecryptWithGCM reverses Encrypt using a pre-initialized AES-256-GCM AEAD
+// returned by NewGCM.
+func DecryptWithGCM(aead cipher.AEAD, blob, aad []byte) ([]byte, error) {
 	ns := aead.NonceSize()
 	if len(blob) < ns+aead.Overhead() {
 		return nil, errors.New("crypto: ciphertext too short")
@@ -80,4 +79,15 @@ func Decrypt(key, blob, aad []byte) ([]byte, error) {
 		return nil, fmt.Errorf("gcm open: %w", err)
 	}
 	return pt, nil
+}
+
+// Decrypt reverses Encrypt. It returns an error if the AAD does not match
+// the value supplied at encryption time, if the ciphertext is truncated,
+// or if any byte (including the tag) has been modified.
+func Decrypt(key, blob, aad []byte) ([]byte, error) {
+	aead, err := NewGCM(key)
+	if err != nil {
+		return nil, err
+	}
+	return DecryptWithGCM(aead, blob, aad)
 }

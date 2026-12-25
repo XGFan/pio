@@ -75,11 +75,50 @@ func TestDecryptRejectsTruncated(t *testing.T) {
 }
 
 func TestEncryptRejectsBadKeyLen(t *testing.T) {
+	if _, err := NewGCM(make([]byte, 16)); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("NewGCM expected ErrInvalidKey, got %v", err)
+	}
 	if _, err := Encrypt(make([]byte, 16), []byte("x"), nil); !errors.Is(err, ErrInvalidKey) {
 		t.Fatalf("expected ErrInvalidKey, got %v", err)
 	}
 	if _, err := Decrypt(make([]byte, 16), make([]byte, 64), nil); !errors.Is(err, ErrInvalidKey) {
 		t.Fatalf("expected ErrInvalidKey, got %v", err)
+	}
+}
+
+func TestDecryptWithGCMReuse(t *testing.T) {
+	key := mustKey(t)
+	aad := ColumnAAD("upstream_proxies.encrypted_password")
+
+	aead, err := NewGCM(key)
+	if err != nil {
+		t.Fatalf("NewGCM: %v", err)
+	}
+
+	plaintexts := []string{"first-secret", "second-secret", ""}
+	for _, pt := range plaintexts {
+		blob, err := Encrypt(key, []byte(pt), aad)
+		if err != nil {
+			t.Fatalf("Encrypt(%q): %v", pt, err)
+		}
+		got, err := DecryptWithGCM(aead, blob, aad)
+		if err != nil {
+			t.Fatalf("DecryptWithGCM(%q): %v", pt, err)
+		}
+		if string(got) != pt {
+			t.Fatalf("got %q, want %q", got, pt)
+		}
+	}
+
+	blob, err := Encrypt(key, []byte("payload"), aad)
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	if _, err := DecryptWithGCM(aead, blob, ColumnAAD("other.col")); err == nil {
+		t.Fatal("DecryptWithGCM with wrong AAD must fail")
+	}
+	if _, err := DecryptWithGCM(aead, []byte("short"), aad); err == nil {
+		t.Fatal("DecryptWithGCM with truncated blob must fail")
 	}
 }
 
