@@ -361,18 +361,19 @@ function openManualProxyModal(existing) {
     el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
       el('div', { class: 'modal' },
         el('h3', {}, isEdit ? 'Edit manual proxy' : 'Add manual proxy'),
-        isEdit ? null : el('div', { class: 'field' }, el('label', {}, 'Proxy URL'), urlInput, urlHintEl),
-        el('div', { class: 'field' }, el('label', {}, 'Name (unique)'), nameInput),
-        el('div', { class: 'field' }, el('label', {}, 'Host'), hostInput),
+        isEdit ? null : field('Proxy URL', urlInput, { hint: urlHintEl }),
+        field('Name (unique)', nameInput),
+        field('Host', hostInput),
         el('div', { class: 'row' },
-          el('div', { class: 'field' }, el('label', {}, 'Port'), portInput),
-          el('div', { class: 'field' }, el('label', {}, 'Protocol'), selectWrap(protocolSelect)),
+          field('Port', portInput),
+          field('Protocol', selectWrap(protocolSelect)),
         ),
-        el('div', { class: 'field' }, el('label', {}, 'Username (optional)'), usernameInput),
-        el('div', { class: 'field' }, el('label', {}, 'Password (optional)'), passwordInput),
-        el('div', { class: 'field' },
-          el('label', {}, 'Supported SOCKS5 commands', infoTip('What this upstream itself supports. Clients routed to it may use these; others get "command not supported". SOCKS5 only.')),
+        field('Username (optional)', usernameInput),
+        field('Password (optional)', passwordInput),
+        fieldsetGroup(
+          'Supported SOCKS5 commands',
           el('div', { class: 'checkbox-group' }, udpLabel, bindLabel),
+          { meta: infoTip('What this upstream itself supports. Clients routed to it may use these; others get "command not supported". SOCKS5 only.') },
         ),
         errEl,
         el('div', { class: 'buttons' },
@@ -499,15 +500,13 @@ function universalPasswordRow() {
   }
 
   return el('div', { class: 'row aligned' },
-    el('div', { class: 'field' },
-      el('label', {},
-        'Universal password',
+    field('Universal password', input, {
+      meta: [
         infoTip('When set, a client can connect using a proxy’s display name as the username and this password to route through that proxy — no dedicated per-proxy user needed.'),
         el('span', { class: 'tag ' + (isSet ? 'tag-on' : 'tag-off') },
           isSet ? 'set' : 'not set'),
-      ),
-      input,
-    ),
+      ],
+    }),
     el('div', { class: 'grow' }),
     actionBtn,
   );
@@ -530,31 +529,29 @@ function subscriptionSection() {
   return el('section', {},
     el('div', { class: 'config-head' },
       el('h2', { class: 'caps' }, 'Subscription'),
-      el('label', { class: 'toggle' + (hasUniversal ? '' : ' disabled') },
-        inputEl({
-          type: 'checkbox',
-          checked: s.subscription_enabled ? '' : null,
-          disabled: hasUniversal ? null : '',
-          onchange: (e) => { s.subscription_enabled = e.target.checked; },
-        }),
-        el('span', { class: 'slider' }),
-        'Enable',
+      el('div', { class: 'toggle-wrap' },
+        el('label', { class: 'toggle' + (hasUniversal ? '' : ' disabled') },
+          inputEl({
+            type: 'checkbox',
+            checked: s.subscription_enabled ? '' : null,
+            disabled: hasUniversal ? null : '',
+            onchange: (e) => { s.subscription_enabled = e.target.checked; },
+          }),
+          el('span', { class: 'slider' }),
+          'Enable',
+        ),
         infoTip(enableTip),
       ),
     ),
     card(
-      el('div', { class: 'field' },
-        el('label', {},
-          'Subscription host',
-          infoTip('The public ip or domain clients use to reach the proxy. It fills the host:port of every generated subscription line.'),
-        ),
-        inputEl({
-          class: 'mono',
-          value: s.subscription_host,
-          placeholder: 'e.g. 192.168.2.241 or proxy.example.com',
-          oninput: (e) => { s.subscription_host = e.target.value; },
-        }),
-      ),
+      field('Subscription host', inputEl({
+        class: 'mono',
+        value: s.subscription_host,
+        placeholder: 'e.g. 192.168.2.241 or proxy.example.com',
+        oninput: (e) => { s.subscription_host = e.target.value; },
+      }), {
+        meta: infoTip('The public ip or domain clients use to reach the proxy. It fills the host:port of every generated subscription line.'),
+      }),
       el('div', { class: 'grow' }),
       inlineError('subscription'),
       el('div', { class: 'row' },
@@ -775,24 +772,20 @@ function openReplaceProxyModal(u) {
   const modal = el('div', { class: 'modal' },
     el('h3', {}, `Replace ${u.display_name}`),
     el('div', { class: 'field' },
-      el('label', {}, 'Current proxy'),
+      el('span', { class: 'field-label-text' }, 'Current proxy'),
       el('div', {},
         el('span', { class: 'mono' }, `${u.host}:${u.port}`),
         ' ',
         el('span', { class: 'muted' }, u.country_code || '—'),
       ),
     ),
-    el('div', { class: 'field' },
-      el('label', {}, 'Replace with'),
+    fieldsetGroup('Replace with',
       el('div', { class: 'row checkbox-group' },
         el('label', { class: 'checkbox-row' }, radioCountry, 'Country'),
         el('label', { class: 'checkbox-row' }, radioAsn, 'ASN'),
       ),
     ),
-    el('div', { class: 'field' },
-      el('label', {}, 'Selection'),
-      selectWrap(proxySelectEl),
-    ),
+    field('Selection', selectWrap(proxySelectEl)),
     resultEl,
     el('div', { class: 'buttons' },
       el('button', { onclick: close }, 'Cancel'),
@@ -853,7 +846,10 @@ function renderUsersTable() {
       el('td', {}, user.username),
       el('td', {},
         selectWrap(selectEl(
-          { onchange: (e) => setMapping(user.username, e.target.value || null) },
+          {
+            'aria-label': `Mapped Proxy for ${user.username}`,
+            onchange: (e) => setMapping(user.username, e.target.value || null),
+          },
           upstreamOptions,
           user.upstream_proxy_id || '',
         )),
@@ -914,8 +910,14 @@ function renderUsersTable() {
 function rulesButton(user) {
   const rules = user.rules || [];
   const broken = rules.some((r) => !r.upstream_proxy_id);
+  const countText = rules.length === 0
+    ? 'None'
+    : `${rules.length} ${rules.length === 1 ? 'rule' : 'rules'}`;
+  const ariaLabel = `Domain rules for ${user.username}: ${countText}${broken ? ', broken proxy' : ''}`;
   return el('button', {
-    class: 'rules-btn' + (broken ? ' broken' : ''), title: broken ? 'A rule\'s proxy was deleted' : 'Edit domain rules',
+    class: 'rules-btn' + (broken ? ' broken' : ''),
+    title: broken ? 'A rule\'s proxy was deleted' : 'Edit domain rules',
+    'aria-label': ariaLabel,
     onclick: () => openRulesModal(user),
   }, broken ? icon('alert', 14) : null, rules.length === 0 ? 'None' : `${rules.length}`);
 }
@@ -1187,8 +1189,8 @@ function openAddKeyModal() {
     el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
       el('div', { class: 'modal' },
         el('h3', {}, 'Add API key'),
-        el('div', { class: 'field' }, el('label', {}, 'Label'), labelInput),
-        el('div', { class: 'field' }, el('label', {}, 'API key (sk_…)'), keyInput),
+        field('Label', labelInput),
+        field('API key (sk_…)', keyInput),
         errEl,
         el('div', { class: 'buttons' },
           el('button', { onclick: close }, 'Cancel'),
@@ -1243,9 +1245,9 @@ function openAddUserModal() {
     el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
       el('div', { class: 'modal' },
         el('h3', {}, 'Add user'),
-        el('div', { class: 'field' }, el('label', {}, 'Username'), usernameInput),
-        el('div', { class: 'field' }, el('label', {}, 'Password'), passwordInput),
-        el('div', { class: 'field' }, el('label', {}, 'Mapped Proxy'), selectWrap(upstreamSelect)),
+        field('Username', usernameInput),
+        field('Password', passwordInput),
+        field('Mapped Proxy', selectWrap(upstreamSelect)),
         errEl,
         el('div', { class: 'buttons' },
           el('button', { onclick: close }, 'Cancel'),
@@ -1281,8 +1283,53 @@ function card(...children) {
   return el('div', { class: 'card' }, ...children);
 }
 
-function field(label, input) {
-  return el('div', { class: 'field' }, el('label', {}, label), input);
+let _fieldIdSeq = 0;
+
+function nextFieldId(prefix = 'field') {
+  return `${prefix}-${++_fieldIdSeq}`;
+}
+
+function field(label, control, opts = {}) {
+  const target = control && typeof control.matches === 'function'
+    ? (control.matches('input, select, textarea') ? control : control.querySelector('select, input, textarea'))
+    : null;
+  let controlId = null;
+  if (target) {
+    controlId = target.id || nextFieldId('field');
+    if (!target.id) target.id = controlId;
+  }
+
+  const labelEl = el('label', controlId ? { for: controlId } : {}, label);
+  const metaItems = opts.meta ? (Array.isArray(opts.meta) ? opts.meta : [opts.meta]).filter(Boolean) : [];
+  const header = metaItems.length > 0
+    ? el('div', { class: 'field-label' }, labelEl, ...metaItems)
+    : labelEl;
+
+  const hint = opts.hint || null;
+  if (hint && target) {
+    if (!hint.id) hint.id = `${controlId}-hint`;
+    const prev = (target.getAttribute('aria-describedby') || '').trim().split(/\s+/).filter(Boolean);
+    if (!prev.includes(hint.id)) {
+      target.setAttribute('aria-describedby', [...prev, hint.id].join(' '));
+    }
+  }
+
+  return el('div', { class: 'field' }, header, control, hint);
+}
+
+function fieldsetGroup(legend, content, opts = {}) {
+  const metaItems = opts.meta ? (Array.isArray(opts.meta) ? opts.meta : [opts.meta]).filter(Boolean) : [];
+  if (metaItems.length > 0) {
+    const legendId = nextFieldId('legend');
+    return el('fieldset', { class: 'field', 'aria-labelledby': legendId },
+      el('legend', {}, el('span', { id: legendId }, legend), ...metaItems),
+      content,
+    );
+  }
+  return el('fieldset', { class: 'field' },
+    el('legend', {}, legend),
+    content,
+  );
 }
 
 // --- Inline SVG icons (Feather, MIT) ---
