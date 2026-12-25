@@ -19,7 +19,7 @@ const state = {
   _uniPwEditing: false,        // edit mode active
   _uniPwReveal: false,         // view-mode: show plaintext instead of dots
   _uniPwDraft: '',             // working copy while editing
-  _uniPwInput: null,           // live input node (for focus/caret restore)
+  _pendingFocusKey: null,      // explicit focus target for next render()
 
   // System-settings baseline for dirty tracking. JSON of the 3 editable fields
   // captured on each refresh; Start is gated until edits are Applied.
@@ -109,19 +109,33 @@ function settingsFingerprint(s) {
 const $app = document.getElementById('app');
 
 function render() {
+  const active = document.activeElement;
+  let focusKey = state._pendingFocusKey;
+  state._pendingFocusKey = null;
+  let selection = null;
+  if (!focusKey && active && $app.contains(active)) {
+    focusKey = active.getAttribute('data-focus-key');
+    if ((active.tagName === 'INPUT' || active.tagName === 'TEXTAREA') && typeof active.selectionStart === 'number') {
+      try {
+        selection = { start: active.selectionStart, end: active.selectionEnd };
+      } catch (_) {}
+    }
+  }
+
   $app.innerHTML = '';
   $app.appendChild(el('div', { class: 'config-row' }, systemSection(), subscriptionSection()));
   $app.appendChild(webshareSection());
   $app.appendChild(manualProxiesSection());
   $app.appendChild(usersSection());
 
-  // After a render while editing the universal password, restore focus + caret
-  // to its input so an explicit render() (e.g. toggling reveal) is non-destructive.
-  if (state._uniPwEditing && state._uniPwInput) {
-    const inp = state._uniPwInput;
-    inp.focus();
-    const len = inp.value.length;
-    try { inp.setSelectionRange(len, len); } catch (_) {}
+  if (focusKey) {
+    const target = $app.querySelector(`[data-focus-key="${CSS.escape(focusKey)}"]`);
+    if (target && typeof target.focus === 'function' && !target.disabled) {
+      target.focus();
+      if (selection && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+        try { target.setSelectionRange(selection.start, selection.end); } catch (_) {}
+      }
+    }
   }
 }
 
@@ -130,7 +144,7 @@ function manualProxiesSection() {
     el('div', { class: 'section-bar' },
       el('h2', {}, 'Manual Proxies'),
       el('div', { class: 'actions' },
-        el('button', { class: 'icon', title: 'Add manual proxy', 'aria-label': 'Add manual proxy', onclick: () => openManualProxyModal() }, icon('add')),
+        el('button', { class: 'icon', title: 'Add manual proxy', 'aria-label': 'Add manual proxy', 'data-focus-key': 'manual-add', onclick: () => openManualProxyModal() }, icon('add')),
       ),
     ),
     el('div', { class: 'section-body flush' },
@@ -154,9 +168,9 @@ function renderManualProxiesTable() {
       el('td', { class: 'num' }, latencyCell(p.last_latency_ms)),
       el('td', { class: 'actions' },
         el('div', { class: 'action-group' },
-          el('button', { class: 'test-latency-btn icon', title: 'Test connectivity', 'aria-label': 'Test connectivity', onclick: (e) => testUpstreamLatency(p.id, e.currentTarget) }, icon('clock')),
-          el('button', { class: 'icon', title: 'Edit', 'aria-label': 'Edit', onclick: () => openManualProxyModal(p) }, icon('edit')),
-          el('button', { class: 'icon danger-icon', title: 'Delete', 'aria-label': 'Delete', onclick: (e) => armConfirm(e.currentTarget, () => deleteManualProxy(p)) }, icon('close')),
+          el('button', { class: 'test-latency-btn icon', title: 'Test connectivity', 'aria-label': 'Test connectivity', 'data-focus-key': 'manual-test:' + p.id, onclick: (e) => testUpstreamLatency(p.id, e.currentTarget) }, icon('clock')),
+          el('button', { class: 'icon', title: 'Edit', 'aria-label': 'Edit', 'data-focus-key': 'manual-edit:' + p.id, onclick: () => openManualProxyModal(p) }, icon('edit')),
+          el('button', { class: 'icon danger-icon', title: 'Delete', 'aria-label': 'Delete', 'data-focus-key': 'manual-del:' + p.id, onclick: (e) => armConfirm(e.currentTarget, () => deleteManualProxy(p)) }, icon('close')),
         ),
       ),
     ),
@@ -371,7 +385,10 @@ function openManualProxyModal(existing) {
         el('div', { class: 'field' }, el('label', {}, 'Username (optional)'), usernameInput),
         el('div', { class: 'field' }, el('label', {}, 'Password (optional)'), passwordInput),
         el('div', { class: 'field' },
-          el('label', {}, 'Supported SOCKS5 commands', infoTip('What this upstream itself supports. Clients routed to it may use these; others get "command not supported". SOCKS5 only.')),
+          el('div', { class: 'label-row' },
+            el('label', {}, 'Supported SOCKS5 commands'),
+            infoTip('What this upstream itself supports. Clients routed to it may use these; others get "command not supported". SOCKS5 only.', { label: 'Help: Supported SOCKS5 commands' }),
+          ),
           el('div', { class: 'checkbox-group' }, udpLabel, bindLabel),
         ),
         errEl,
@@ -405,6 +422,7 @@ function systemSection() {
   // disabled state live as the user edits, without a full re-render.
   const startBtn = el('button', {
     class: 'primary',
+    'data-focus-key': 'sys-proxy-toggle',
     disabled: dirty ? '' : null,
     onclick: () => startProxy(),
   }, 'Start proxy');
@@ -424,13 +442,14 @@ function systemSection() {
         ),
       ),
       running
-        ? el('button', { onclick: () => stopProxy() }, 'Stop proxy')
+        ? el('button', { 'data-focus-key': 'sys-proxy-toggle', onclick: () => stopProxy() }, 'Stop proxy')
         : startBtn,
     ),
     card(
       el('div', { class: 'row aligned' },
         field('Listen addr', selectWrap(selectEl(
           {
+            'data-focus-key': 'sys-bind',
             disabled: running ? '' : null,
             onchange: (e) => { s.proxy_bind = e.target.value; refreshStartGate(); },
           },
@@ -443,15 +462,18 @@ function systemSection() {
         ))),
         field('Mixed Port', inputEl({
           type: 'number', class: 'input-port', value: s.proxy_port,
+          'data-focus-key': 'sys-port',
           disabled: running ? '' : null,
           oninput: (e) => { s.proxy_port = parseInt(e.target.value || '0', 10); refreshStartGate(); },
         })),
         field('Sync (min)', inputEl({
           type: 'number', class: 'input-sync', value: s.sync_interval_minutes,
+          'data-focus-key': 'sys-sync',
           oninput: (e) => { s.sync_interval_minutes = parseInt(e.target.value || '0', 10); refreshStartGate(); },
         })),
         el('div', { class: 'grow' }),
         el('button', {
+          'data-focus-key': 'sys-apply',
           onclick: () => applySettings(s),
         }, 'Apply'),
       ),
@@ -462,54 +484,81 @@ function systemSection() {
   return section;
 }
 
-// universalPasswordRow renders the universal-password control entirely from
-// `state`, so any re-render (including the 30s refresh) reconstructs the
-// in-progress edit faithfully. It is intentionally exempt from the running-state
-// field gating: it uses its own listener-free endpoint and is safe while running.
+// universalPasswordRow renders the universal-password control as a native form
+// backed by `state`, so keyboard navigation (Tab, Enter, Space, Escape) works
+// without blur-discard races or mouse-only handlers. It is intentionally exempt
+// from the running-state field gating: it uses its own listener-free endpoint
+// and is safe while running.
 function universalPasswordRow() {
   const editing = state._uniPwEditing;
   const isSet = state.universalPasswordSet;
 
-  // The input value: draft while editing, otherwise the fetched value.
   const input = inputEl({
+    id: 'uni-pw-input',
+    'data-focus-key': 'uni-pw-input',
     type: editing ? 'text' : (state._uniPwReveal ? 'text' : 'password'),
     value: editing ? state._uniPwDraft : state.universalPassword,
-    placeholder: (!isSet && !editing) ? 'not set — click to set' : '',
-    readonly: editing ? null : '',
-    oninput: editing ? (e) => { state._uniPwDraft = e.target.value; } : null,
-    onfocus: !editing ? () => beginEditUniversalPassword() : null,
-    onblur: editing ? () => discardEditUniversalPassword() : null,
+    placeholder: (!isSet && !editing) ? 'not set — type to set' : '',
+    oninput: (e) => {
+      if (!state._uniPwEditing) {
+        beginEditUniversalPassword(e.target.value);
+      } else {
+        state._uniPwDraft = e.target.value;
+      }
+    },
   });
-  // Track the live input node so render() can restore focus + caret while editing.
-  state._uniPwInput = input;
 
-  // The action button: "Apply" while editing; "查看" reveals in view mode (only
-  // when a password is set). Bound via onmousedown+preventDefault so the click
-  // lands before the input's blur discards the draft.
-  let actionBtn = null;
+  let actions = null;
   if (editing) {
-    actionBtn = el('button', {
-      onmousedown: (e) => { e.preventDefault(); applyUniversalPassword(); },
-    }, 'Apply');
+    actions = el('div', { class: 'uni-pw-actions' },
+      el('button', {
+        type: 'button',
+        class: 'subtle',
+        'data-focus-key': 'uni-pw-cancel',
+        onclick: () => discardEditUniversalPassword(true),
+      }, 'Cancel'),
+      el('button', {
+        type: 'submit',
+        class: 'primary',
+        'data-focus-key': 'uni-pw-apply',
+      }, 'Apply'),
+    );
   } else if (isSet) {
-    actionBtn = el('button', {
+    actions = el('button', {
+      type: 'button',
       class: 'subtle',
-      onmousedown: (e) => { e.preventDefault(); state._uniPwReveal = !state._uniPwReveal; render(); },
-    }, state._uniPwReveal ? 'Hide' : '查看');
+      'data-focus-key': 'uni-pw-reveal',
+      onclick: () => { state._uniPwReveal = !state._uniPwReveal; render(); },
+    }, state._uniPwReveal ? 'Hide' : 'Show');
   }
 
-  return el('div', { class: 'row aligned' },
+  return el('form', {
+    class: 'row aligned',
+    onsubmit: (e) => {
+      e.preventDefault();
+      if (state._uniPwEditing) applyUniversalPassword();
+    },
+    onkeydown: (e) => {
+      if (e.key === 'Escape' && state._uniPwEditing) {
+        e.preventDefault();
+        discardEditUniversalPassword(true);
+      }
+    },
+  },
     el('div', { class: 'field' },
-      el('label', {},
-        'Universal password',
-        infoTip('When set, a client can connect using a proxy’s display name as the username and this password to route through that proxy — no dedicated per-proxy user needed.'),
+      el('div', { class: 'label-row' },
+        el('label', { for: 'uni-pw-input' }, 'Universal password'),
+        infoTip('When set, a client can connect using a proxy’s display name as the username and this password to route through that proxy — no dedicated per-proxy user needed.', {
+          label: 'Help: Universal password',
+          focusKey: 'tip-uni-pw',
+        }),
         el('span', { class: 'tag ' + (isSet ? 'tag-on' : 'tag-off') },
           isSet ? 'set' : 'not set'),
       ),
       input,
     ),
     el('div', { class: 'grow' }),
-    actionBtn,
+    actions,
   );
 }
 
@@ -530,25 +579,38 @@ function subscriptionSection() {
   return el('section', {},
     el('div', { class: 'config-head' },
       el('h2', { class: 'caps' }, 'Subscription'),
-      el('label', { class: 'toggle' + (hasUniversal ? '' : ' disabled') },
-        inputEl({
-          type: 'checkbox',
-          checked: s.subscription_enabled ? '' : null,
-          disabled: hasUniversal ? null : '',
-          onchange: (e) => { s.subscription_enabled = e.target.checked; },
+      el('div', { class: 'toggle-row' },
+        el('label', { class: 'toggle' + (hasUniversal ? '' : ' disabled') },
+          inputEl({
+            type: 'checkbox',
+            'data-focus-key': 'sub-enable',
+            checked: s.subscription_enabled ? '' : null,
+            disabled: hasUniversal ? null : '',
+            onchange: (e) => { s.subscription_enabled = e.target.checked; },
+          }),
+          el('span', { class: 'slider' }),
+          'Enable',
+        ),
+        infoTip(enableTip, {
+          label: 'Help: Enable subscription',
+          alignRight: true,
+          below: true,
+          focusKey: 'tip-sub-enable',
         }),
-        el('span', { class: 'slider' }),
-        'Enable',
-        infoTip(enableTip),
       ),
     ),
     card(
       el('div', { class: 'field' },
-        el('label', {},
-          'Subscription host',
-          infoTip('The public ip or domain clients use to reach the proxy. It fills the host:port of every generated subscription line.'),
+        el('div', { class: 'label-row' },
+          el('label', { for: 'sub-host-input' }, 'Subscription host'),
+          infoTip('The public ip or domain clients use to reach the proxy. It fills the host:port of every generated subscription line.', {
+            label: 'Help: Subscription host',
+            focusKey: 'tip-sub-host',
+          }),
         ),
         inputEl({
+          id: 'sub-host-input',
+          'data-focus-key': 'sub-host',
           class: 'mono',
           value: s.subscription_host,
           placeholder: 'e.g. 192.168.2.241 or proxy.example.com',
@@ -558,9 +620,9 @@ function subscriptionSection() {
       el('div', { class: 'grow' }),
       inlineError('subscription'),
       el('div', { class: 'row' },
-        el('button', { class: 'outline', onclick: () => copySubscriptionURL() }, icon('content_copy'), 'Copy link'),
+        el('button', { class: 'outline', 'data-focus-key': 'sub-copy', onclick: () => copySubscriptionURL() }, icon('content_copy'), 'Copy link'),
         el('div', { class: 'grow' }),
-        el('button', { class: 'primary', onclick: () => applySettings(s) }, 'Apply'),
+        el('button', { class: 'primary', 'data-focus-key': 'sub-apply', onclick: () => applySettings(s) }, 'Apply'),
       ),
     ),
   );
@@ -630,8 +692,8 @@ function webshareSection() {
     el('div', { class: 'section-bar' },
       el('h2', {}, 'Webshare Proxies'),
       el('div', { class: 'actions' },
-        el('button', { class: 'test-latency-btn icon', title: 'Test latency for all proxies', 'aria-label': 'Test latency for all proxies', onclick: () => testLatency() }, icon('clock')),
-        el('button', { class: 'subtle', title: 'Add API key', onclick: () => openAddKeyModal() }, icon('key'), 'Add API Key'),
+        el('button', { class: 'test-latency-btn icon', title: 'Test latency for all proxies', 'aria-label': 'Test latency for all proxies', 'data-focus-key': 'webshare-test-latency', onclick: () => testLatency() }, icon('clock')),
+        el('button', { class: 'subtle', title: 'Add API key', 'data-focus-key': 'webshare-add-key', onclick: () => openAddKeyModal() }, icon('key'), 'Add API Key'),
       ),
     ),
     el('div', { class: 'section-body flush' },
@@ -645,19 +707,27 @@ function webshareSection() {
 
 function renderKeyCard(key) {
   const owned = state.upstreams.filter((u) => u.source_api_key_id === key.id);
+  const keyScope = 'key:' + key.id;
   return el('div', { class: 'key-card' },
     el('div', { class: 'header' },
       el('span', { class: 'label' }, key.label),
       key.last_sync_error
-        ? el('span', { class: 'err-badge', title: key.last_sync_error }, el('span', { class: 'status-dot' }), 'Sync error')
+        ? el('span', { class: 'err-badge' }, el('span', { class: 'status-dot' }), 'Sync error')
         : null,
       key.last_synced_at
         ? el('span', { class: 'timestamp' }, formatRelative(key.last_synced_at))
         : el('span', { class: 'timestamp' }, 'never synced'),
-      el('button', { class: 'icon', title: 'Sync', 'aria-label': 'Sync', onclick: () => syncKey(key.id) }, icon('refresh')),
-      el('button', { class: 'icon danger-icon', title: 'Delete', 'aria-label': 'Delete', onclick: (e) => armConfirm(e.currentTarget, () => deleteKey(key.id)) }, icon('close')),
+      el('button', { class: 'icon', title: 'Sync', 'aria-label': 'Sync', 'data-focus-key': 'key-sync:' + key.id, onclick: () => syncKey(key.id) }, icon('refresh')),
+      el('button', { class: 'icon danger-icon', title: 'Delete', 'aria-label': 'Delete', 'data-focus-key': 'key-del:' + key.id, onclick: (e) => armConfirm(e.currentTarget, () => deleteKey(key.id)) }, icon('close')),
     ),
-    inlineErrorSlot('key:' + key.id),
+    inlineErrorSlot(keyScope),
+    key.last_sync_error && !state.errors[keyScope]
+      ? el('div', { class: 'inline-error-slot' },
+          el('div', { class: 'banner error inline-error', role: 'status' },
+            el('span', { class: 'msg' }, 'Sync error: ' + key.last_sync_error),
+          ),
+        )
+      : null,
     owned.length === 0
       ? el('div', { class: 'empty compact' }, 'No upstreams synced yet. Click Sync to fetch proxies for this key.')
       : renderUpstreams(owned),
@@ -680,7 +750,7 @@ function renderUpstreams(rows) {
         el('div', { class: 'col-host' }, el('span', { class: 'code-chip' }, `${u.host}:${u.port}`)),
         el('div', { class: 'col-lat' }, latencyCell(u.last_latency_ms)),
         el('div', { class: 'col-act' },
-          el('button', { class: 'icon', title: 'Replace proxy', 'aria-label': 'Replace proxy', onclick: () => openReplaceProxyModal(u) }, icon('swap_horiz')),
+          el('button', { class: 'icon', title: 'Replace proxy', 'aria-label': 'Replace proxy', 'data-focus-key': 'upstream-replace:' + u.id, onclick: () => openReplaceProxyModal(u) }, icon('swap_horiz')),
         ),
       ),
     ),
@@ -829,7 +899,7 @@ function usersSection() {
     el('div', { class: 'section-bar' },
       el('h2', {}, 'Users'),
       el('div', { class: 'actions' },
-        el('button', { class: 'icon', title: 'Add user', 'aria-label': 'Add user', onclick: () => openAddUserModal() }, icon('add')),
+        el('button', { class: 'icon', title: 'Add user', 'aria-label': 'Add user', 'data-focus-key': 'users-add', onclick: () => openAddUserModal() }, icon('add')),
       ),
     ),
     el('div', { class: 'section-body flush' },
@@ -853,7 +923,7 @@ function renderUsersTable() {
       el('td', {}, user.username),
       el('td', {},
         selectWrap(selectEl(
-          { onchange: (e) => setMapping(user.username, e.target.value || null) },
+          { 'data-focus-key': 'user-map:' + user.username, onchange: (e) => setMapping(user.username, e.target.value || null) },
           upstreamOptions,
           user.upstream_proxy_id || '',
         )),
@@ -864,29 +934,36 @@ function renderUsersTable() {
           revealed ? el('span', { class: 'mono' }, revealed.value) : el('span', { class: 'muted' }, '••••••'),
           el('button', {
             class: 'icon', title: revealed ? 'Hide' : 'Reveal', 'aria-label': revealed ? 'Hide password' : 'Reveal password',
+            'data-focus-key': 'user-peek:' + user.username,
             onclick: () => peekPassword(user.username),
           }, revealed ? icon('visibility_off') : icon('visibility')),
         ),
       ),
       el('td', {},
         user.broken
-          ? el('span', { class: 'status-inline broken', title: 'Mapping broken — upstream missing or stale' }, el('span', { class: 'status-dot' }), 'Broken')
+          ? el('div', { class: 'status-broken' },
+              el('span', { class: 'status-inline broken' }, el('span', { class: 'status-dot' }), 'Broken'),
+              el('span', { class: 'status-detail' }, 'Mapping broken — upstream missing or stale'),
+            )
           : el('span', { class: 'status-inline ok' }, el('span', { class: 'status-dot' }), 'OK'),
       ),
       el('td', { class: 'actions' },
         el('div', { class: 'action-group' },
           el('button', {
             class: 'icon', title: 'Move up', 'aria-label': 'Move up',
+            'data-focus-key': 'user-up:' + user.username,
             disabled: idx === 0 ? '' : null,
             onclick: () => moveUser(idx, -1),
           }, icon('arrow_upward')),
           el('button', {
             class: 'icon', title: 'Move down', 'aria-label': 'Move down',
+            'data-focus-key': 'user-down:' + user.username,
             disabled: idx === state.users.length - 1 ? '' : null,
             onclick: () => moveUser(idx, +1),
           }, icon('arrow_downward')),
           el('button', {
             class: 'icon danger-icon', title: 'Delete', 'aria-label': 'Delete',
+            'data-focus-key': 'user-del:' + user.username,
             onclick: (e) => armConfirm(e.currentTarget, () => deleteUser(user.username)),
           }, icon('close')),
         ),
@@ -916,6 +993,7 @@ function rulesButton(user) {
   const broken = rules.some((r) => !r.upstream_proxy_id);
   return el('button', {
     class: 'rules-btn' + (broken ? ' broken' : ''), title: broken ? 'A rule\'s proxy was deleted' : 'Edit domain rules',
+    'data-focus-key': 'user-rules:' + user.username,
     onclick: () => openRulesModal(user),
   }, broken ? icon('alert', 14) : null, rules.length === 0 ? 'None' : `${rules.length}`);
 }
@@ -1024,33 +1102,35 @@ async function applySettings(s) {
   await refreshAll();
 }
 
-// beginEditUniversalPassword switches the masked view input into an editable
-// draft seeded with the current value.
-function beginEditUniversalPassword() {
+// beginEditUniversalPassword switches the universal password control into edit
+// mode seeded with the current draft value.
+function beginEditUniversalPassword(initialDraft) {
   if (state._uniPwEditing) return;
   state._uniPwEditing = true;
   state._uniPwReveal = false;
-  state._uniPwDraft = state.universalPassword;
+  state._uniPwDraft = initialDraft !== undefined ? initialDraft : state.universalPassword;
   render();
 }
 
-// discardEditUniversalPassword exits edit mode without saving (blur / click-out),
-// dropping the draft and re-masking.
-function discardEditUniversalPassword() {
+// discardEditUniversalPassword exits edit mode without saving (Cancel / Escape),
+// dropping the draft and optionally returning focus to the password input.
+function discardEditUniversalPassword(refocus) {
   if (!state._uniPwEditing) return;
   state._uniPwEditing = false;
   state._uniPwDraft = '';
   state._uniPwReveal = false;
+  if (refocus) state._pendingFocusKey = 'uni-pw-input';
   render();
 }
 
 // applyUniversalPassword persists the draft (empty string clears it), then
-// refetches and leaves edit mode. Bound via onmousedown so it beats the blur race.
+// refetches and leaves edit mode, returning focus to the password input.
 async function applyUniversalPassword() {
   const draft = state._uniPwDraft;
   state._uniPwEditing = false;
   state._uniPwReveal = false;
   state._uniPwDraft = '';
+  state._pendingFocusKey = 'uni-pw-input';
   try {
     state.listenerError = '';
     await apiPUT('/api/v1/settings/universal-password', { password: draft });
@@ -1311,7 +1391,7 @@ const ICONS = {
 function icon(name, size) {
   const s = size || 16;
   const wrap = document.createElement('span');
-  wrap.innerHTML = `<svg class="icon-svg" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg>`;
+  wrap.innerHTML = `<svg class="icon-svg" aria-hidden="true" width="${s}" height="${s}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">${ICONS[name] || ''}</svg>`;
   return wrap.firstElementChild;
 }
 
@@ -1380,6 +1460,7 @@ function inlineError(scope) {
     el('span', { class: 'msg' }, msg),
     el('button', {
       class: 'icon', title: 'Dismiss', 'aria-label': 'Dismiss',
+      'data-focus-key': 'err-dismiss:' + scope,
       onclick: () => { delete state.errors[scope]; render(); },
     }, icon('close', 14)),
   );
@@ -1417,18 +1498,116 @@ function mountModal(root, backdrop) {
   return close;
 }
 
-// infoTip renders a small info icon that reveals a help bubble on hover or
-// click. Used next to field labels so explanatory text doesn't have to live
-// in placeholders.
-function infoTip(text) {
-  return el('span', {
-    class: 'info-tip',
-    tabindex: '0',
-    role: 'button',
-    'aria-label': text,
-    onclick: (e) => { e.preventDefault(); e.stopPropagation(); e.currentTarget.classList.toggle('open'); },
-  }, icon('info', 14), el('span', { class: 'info-bubble' }, text));
+let _infoTipSeq = 0;
+
+function closeOtherInfoTips(exceptBtn) {
+  document.querySelectorAll('.info-tip.open').forEach((other) => {
+    if (other === exceptBtn) return;
+    other.classList.remove('open');
+    other.setAttribute('aria-expanded', 'false');
+  });
 }
+
+// infoTip renders a native help button paired with an accessible popover
+// bubble. It reveals on hover, keyboard focus, or click, stays open while the
+// pointer moves onto the bubble, and dismisses on Escape without moving focus.
+function infoTip(text, opts) {
+  const options = opts || {};
+  const bubbleId = `info-tip-bubble-${++_infoTipSeq}`;
+  const bubble = el('span', { class: 'info-bubble', id: bubbleId, role: 'tooltip' }, text);
+
+  const btnAttrs = {
+    type: 'button',
+    class: 'info-tip',
+    'aria-label': options.label || 'Help',
+    'aria-expanded': 'false',
+    'aria-controls': bubbleId,
+    'aria-describedby': bubbleId,
+  };
+  if (options.focusKey) btnAttrs['data-focus-key'] = options.focusKey;
+
+  const btn = el('button', btnAttrs, icon('info', 14));
+  const wrap = el('span', {
+    class: 'info-tip-wrap' + (options.alignRight ? ' align-right' : '') + (options.below ? ' below' : ''),
+  }, btn, bubble);
+
+  btn.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const willOpen = !btn.classList.contains('open');
+    closeOtherInfoTips(btn);
+    if (willOpen) {
+      wrap.classList.remove('dismissed');
+      btn.classList.remove('dismissed');
+      btn.classList.add('open');
+      btn.setAttribute('aria-expanded', 'true');
+    } else {
+      btn.classList.remove('open');
+      btn.setAttribute('aria-expanded', 'false');
+      wrap.classList.add('dismissed');
+      btn.classList.add('dismissed');
+    }
+  });
+
+  btn.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    const visible = window.getComputedStyle(bubble).display !== 'none';
+    if (!visible && !btn.classList.contains('open')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    btn.classList.remove('open');
+    btn.setAttribute('aria-expanded', 'false');
+    wrap.classList.add('dismissed');
+    btn.classList.add('dismissed');
+  });
+
+  btn.addEventListener('blur', () => {
+    btn.classList.remove('dismissed');
+    wrap.classList.remove('dismissed');
+  });
+
+  wrap.addEventListener('mouseleave', () => {
+    if (document.activeElement !== btn) {
+      wrap.classList.remove('dismissed');
+      btn.classList.remove('dismissed');
+    }
+  });
+
+  return wrap;
+}
+
+document.addEventListener('pointerdown', (e) => {
+  document.querySelectorAll('.info-tip.open').forEach((btn) => {
+    const wrap = btn.closest('.info-tip-wrap');
+    if (wrap && wrap.contains(e.target)) return;
+    btn.classList.remove('open');
+    btn.setAttribute('aria-expanded', 'false');
+  });
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  let dismissedAny = false;
+  document.querySelectorAll('.info-tip.open').forEach((btn) => {
+    btn.classList.remove('open');
+    btn.setAttribute('aria-expanded', 'false');
+    const wrap = btn.closest('.info-tip-wrap');
+    if (wrap) wrap.classList.add('dismissed');
+    btn.classList.add('dismissed');
+    dismissedAny = true;
+  });
+  document.querySelectorAll('.info-tip-wrap:hover:not(.dismissed)').forEach((wrap) => {
+    wrap.classList.add('dismissed');
+    const btn = wrap.querySelector('.info-tip');
+    if (btn) {
+      btn.classList.add('dismissed');
+      btn.classList.remove('open');
+      btn.setAttribute('aria-expanded', 'false');
+    }
+    dismissedAny = true;
+  });
+  if (dismissedAny) e.stopPropagation();
+}, true);
 
 function inputEl(attrs) {
   return el('input', attrs);
@@ -1504,9 +1683,19 @@ document.getElementById('logout-btn').addEventListener('click', async () => {
   location.href = '/login';
 });
 
+function shouldDeferBackgroundRefresh() {
+  if (state._uniPwEditing) return true;
+  if (document.querySelector('.inline-confirm')) return true;
+  if (document.activeElement && $app.contains(document.activeElement)) return true;
+  const modalRoot = document.getElementById('modal-root');
+  if (modalRoot && modalRoot.childElementCount > 0) return true;
+  if (document.querySelector('.info-tip.open')) return true;
+  return false;
+}
+
 refreshAll();
-// Don't let the background refresh rebuild the DOM mid-edit and clobber the
-// in-progress universal-password draft or an armed delete confirmation.
+// Don't let the background refresh rebuild the DOM while the user has focus
+// inside the main panel, has a modal or disclosure open, or is mid-edit.
 setInterval(() => {
-  if (!state._uniPwEditing && !document.querySelector('.inline-confirm')) refreshAll();
+  if (!shouldDeferBackgroundRefresh()) refreshAll();
 }, 30000);
