@@ -96,21 +96,99 @@ func refuseLoopback(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
-// isLocalAddr reports whether a is assigned to one of this host's
-// interfaces. Read per dial: interface addresses can change at runtime.
-func isLocalAddr(a netip.Addr) bool {
-	addrs, err := net.InterfaceAddrs()
-	if err != nil {
-		return true // can't tell: refuse rather than risk dialling ourselves
+const localAddrCacheTTL = 5 * time.Second
+
+type localAddrSnapshot struct {
+	addrs     map[netip.Addr]struct{}
+	expiresAt time.Time
+}
+
+// localAddrCache caches the host's interface addresses in an immutable map
+// behind an atomic pointer, refreshing on demand after ttl expires. It starts
+// no background goroutines and fails closed if fetching interface addresses
+// returns an error.
+type localAddrCache struct {
+	ttl   time.Duration
+	now   func() time.Time
+	fetch func() ([]net.Addr, error)
+
+	snap atomic.Pointer[localAddrSnapshot]
+	mu   sync.Mutex
+}
+
+func newLocalAddrCache(ttl time.Duration, now func() time.Time, fetch func() ([]net.Addr, error)) *localAddrCache {
+	if now == nil {
+		now = time.Now
 	}
-	for _, ia := range addrs {
-		if n, ok := ia.(*net.IPNet); ok {
-			if la, ok := netip.AddrFromSlice(n.IP); ok && la.Unmap() == a {
-				return true
-			}
+	if fetch == nil {
+		fetch = net.InterfaceAddrs
+	}
+	return &localAddrCache{
+		ttl:   ttl,
+		now:   now,
+		fetch: fetch,
+	}
+}
+
+func (c *localAddrCache) contains(a netip.Addr) bool {
+	snap := c.snap.Load()
+	if snap == nil || !c.now().Before(snap.expiresAt) {
+		snap = c.refresh()
+		if snap == nil {
+			return true // can't tell: refuse rather than risk dialling ourselves
 		}
 	}
-	return false
+	_, ok := snap.addrs[a]
+	return ok
+}
+
+func (c *localAddrCache) refresh() *localAddrSnapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if snap := c.snap.Load(); snap != nil && c.now().Before(snap.expiresAt) {
+		return snap
+	}
+
+	addrs, err := c.fetch()
+	if err != nil {
+		// Clear any expired snapshot and do not cache the failure so the next
+		// dial retries and recovers automatically once the host recovers.
+		c.snap.Store(nil)
+		return nil
+	}
+
+	set := make(map[netip.Addr]struct{}, len(addrs))
+	for _, ia := range addrs {
+		var ip net.IP
+		switch v := ia.(type) {
+		case *net.IPNet:
+			ip = v.IP
+		case *net.IPAddr:
+			ip = v.IP
+		}
+		if ip == nil {
+			continue
+		}
+		if la, ok := netip.AddrFromSlice(ip); ok {
+			set[la.Unmap().WithZone("")] = struct{}{}
+		}
+	}
+
+	snap := &localAddrSnapshot{
+		addrs:     set,
+		expiresAt: c.now().Add(c.ttl),
+	}
+	c.snap.Store(snap)
+	return snap
+}
+
+var defaultLocalAddrs = newLocalAddrCache(localAddrCacheTTL, time.Now, net.InterfaceAddrs)
+
+// isLocalAddr reports whether a is assigned to one of this host's interfaces,
+// served from a TTL-bounded atomic snapshot of net.InterfaceAddrs.
+func isLocalAddr(a netip.Addr) bool {
+	return defaultLocalAddrs.contains(a)
 }
 
 // Route is what authentication yields: the client's default upstream plus,
