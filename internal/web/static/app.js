@@ -24,6 +24,8 @@ const state = {
   // System-settings baseline for dirty tracking. JSON of the 3 editable fields
   // captured on each refresh; Start is gated until edits are Applied.
   _settingsBaseline: '',
+  // All of `settings` as last loaded, to spot unsaved edits in either card.
+  _settingsLoaded: '',
 
   // Inline errors keyed by where they show: 'manual:<id>', 'key:<id>',
   // 'user:<username>', 'webshare', 'subscription'. Kept in state so the render
@@ -83,6 +85,7 @@ async function refreshAll() {
     if (settings) {
       state.settings = settings;
       state._settingsBaseline = settingsFingerprint(settings);
+      state._settingsLoaded = JSON.stringify(settings);
     }
     state.proxy = proxy || { running: false };
     state.universalPassword = (uniPw && uniPw.password) || '';
@@ -479,6 +482,11 @@ function universalPasswordRow() {
     oninput: editing ? (e) => { state._uniPwDraft = e.target.value; } : null,
     onfocus: !editing ? () => beginEditUniversalPassword() : null,
     onblur: editing ? () => discardEditUniversalPassword() : null,
+    onkeydown: editing ? (e) => {
+      if (e.isComposing) return;
+      if (e.key === 'Enter') applyUniversalPassword();
+      else if (e.key === 'Escape') discardEditUniversalPassword();
+    } : null,
   });
   // Track the live input node so render() can restore focus + caret while editing.
   state._uniPwInput = input;
@@ -1505,8 +1513,13 @@ document.getElementById('logout-btn').addEventListener('click', async () => {
 });
 
 refreshAll();
-// Don't let the background refresh rebuild the DOM mid-edit and clobber the
-// in-progress universal-password draft or an armed delete confirmation.
-setInterval(() => {
-  if (!state._uniPwEditing && !document.querySelector('.inline-confirm')) refreshAll();
-}, 30000);
+// Don't let the background refresh rebuild the DOM mid-edit and clobber a field
+// being typed in, unsaved settings, or an armed delete confirmation.
+function midEdit() {
+  const focused = document.activeElement;
+  return state._uniPwEditing
+    || document.querySelector('.inline-confirm')
+    || (state.settings && JSON.stringify(state.settings) !== state._settingsLoaded)
+    || ($app.contains(focused) && focused.matches('input, select'));
+}
+setInterval(() => { if (!midEdit()) refreshAll(); }, 30000);
