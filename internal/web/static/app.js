@@ -497,7 +497,7 @@ function universalPasswordRow() {
   // Track the live input node so render() can restore focus + caret while editing.
   state._uniPwInput = input;
 
-  // The action button: "Apply" while editing; "查看" reveals in view mode (only
+  // The action button: "Apply" while editing; "Show" reveals in view mode (only
   // when a password is set). Bound via onmousedown+preventDefault so the click
   // lands before the input's blur discards the draft.
   let actionBtn = null;
@@ -509,7 +509,7 @@ function universalPasswordRow() {
     actionBtn = el('button', {
       class: 'subtle',
       onmousedown: (e) => { e.preventDefault(); state._uniPwReveal = !state._uniPwReveal; render(); },
-    }, state._uniPwReveal ? 'Hide' : '查看');
+    }, state._uniPwReveal ? 'Hide' : 'Show');
   }
 
   return el('div', { class: 'row aligned' },

@@ -266,6 +266,46 @@ func TestFaviconServedAndLinked(t *testing.T) {
 	}
 }
 
+func TestDocumentLanguageAndEnglishLabels(t *testing.T) {
+	srv := newTestServer(t, "secret")
+	h := srv.handler()
+
+	// login.html declares lang="en".
+	req := httptest.NewRequest("GET", "/login", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/login: expected 200, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `<html lang="en">`) {
+		t.Error("login.html does not declare <html lang=\"en\">")
+	}
+
+	// index.html (served at /app behind auth) declares lang="en".
+	cookie := loginAndCookie(t, h, "secret")
+	req = httptest.NewRequest("GET", "/app", nil)
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/app: expected 200, got %d", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), `<html lang="en">`) {
+		t.Error("index.html does not declare <html lang=\"en\">")
+	}
+
+	// app.js uses English 'Show'/'Hide' rather than untranslated '查看'.
+	req = httptest.NewRequest("GET", "/assets/app.js", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/assets/app.js: expected 200, got %d", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "查看") {
+		t.Error("app.js still contains untranslated Chinese label '查看'")
+	}
+}
+
 func TestNew_ValidatesOptions(t *testing.T) {
 	cases := []struct {
 		name string
