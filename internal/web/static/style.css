@@ -738,23 +738,23 @@ section { margin-bottom: var(--joy-space-8); }
 
 /* --- Modals --- */
 
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: var(--joy-overlay);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  z-index: 100;
-  padding: var(--joy-space-4);
-}
-.modal {
+dialog.modal {
+  border: none;
+  padding: 0;
+  margin: auto;
+  color: var(--joy-fg);
   background: var(--joy-surface);
   border-radius: var(--joy-radius-xl);
-  padding: var(--joy-space-5);
-  width: 100%;
+  width: calc(100% - 2 * var(--joy-space-4));
   max-width: 440px;
+  max-height: calc(100dvh - 2 * var(--joy-space-4));
   box-shadow: var(--joy-shadow-dialog);
+}
+dialog.modal::backdrop {
+  background: var(--joy-overlay);
+}
+dialog.modal .modal-content {
+  padding: var(--joy-space-5);
 }
 .modal h3 {
   margin: 0 0 var(--joy-space-4);

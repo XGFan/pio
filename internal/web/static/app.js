@@ -32,6 +32,10 @@ const state = {
   // after every action (and the background refresh) keeps them; the next
   // attempt in the same place or the dismiss button clears them.
   errors: {},
+
+  // Pending focus restoration target queued when a modal closes before
+  // refreshAll() rebuilds #app.
+  _pendingFocus: null,
 };
 
 // --- API helpers ---
@@ -100,6 +104,11 @@ async function refreshAll({ background = false } = {}) {
   } catch (e) {
     // If the very first call returned 401 we already redirected.
     console.error('refresh failed', e);
+    if (state._pendingFocus) {
+      const pending = state._pendingFocus;
+      state._pendingFocus = null;
+      restoreFocusByKeys(pending.keys, pending.prevFocus);
+    }
   }
 }
 
@@ -131,6 +140,10 @@ function render() {
     inp.focus();
     const len = inp.value.length;
     try { inp.setSelectionRange(len, len); } catch (_) {}
+  } else if (state._pendingFocus) {
+    const pending = state._pendingFocus;
+    state._pendingFocus = null;
+    restoreFocusByKeys(pending.keys, pending.prevFocus);
   }
 }
 
@@ -139,7 +152,7 @@ function manualProxiesSection() {
     el('div', { class: 'section-bar' },
       el('h2', {}, 'Manual Proxies'),
       el('div', { class: 'actions' },
-        el('button', { class: 'icon', title: 'Add manual proxy', 'aria-label': 'Add manual proxy', onclick: () => openManualProxyModal() }, icon('add')),
+        el('button', { class: 'icon', title: 'Add manual proxy', 'aria-label': 'Add manual proxy', 'data-focus-key': 'manual-proxy:add', onclick: () => openManualProxyModal() }, icon('add')),
       ),
     ),
     el('div', { class: 'section-body flush' },
@@ -164,7 +177,7 @@ function renderManualProxiesTable() {
       el('td', { class: 'actions' },
         el('div', { class: 'action-group' },
           el('button', { class: 'test-latency-btn icon', title: 'Test connectivity', 'aria-label': 'Test connectivity', onclick: (e) => testUpstreamLatency(p.id, e.currentTarget) }, icon('clock')),
-          el('button', { class: 'icon', title: 'Edit', 'aria-label': 'Edit', onclick: () => openManualProxyModal(p) }, icon('edit')),
+          el('button', { class: 'icon', title: 'Edit', 'aria-label': 'Edit', 'data-focus-key': `manual-proxy:edit:${p.id}`, onclick: () => openManualProxyModal(p) }, icon('edit')),
           el('button', { class: 'icon danger-icon', title: 'Delete', 'aria-label': 'Delete', onclick: (e) => armConfirm(e.currentTarget, () => deleteManualProxy(p)) }, icon('close')),
         ),
       ),
@@ -249,7 +262,6 @@ function decodeURIComponentSafe(s) {
 // openManualProxyModal handles both add (existing=undefined) and edit modes.
 function openManualProxyModal(existing) {
   const root = document.getElementById('modal-root');
-  root.innerHTML = '';
   const isEdit = !!existing;
 
   const nameInput = inputEl({ autofocus: isEdit ? '' : null, value: isEdit ? (existing.manual_name || existing.display_name) : '' });
@@ -285,7 +297,7 @@ function openManualProxyModal(existing) {
   const submitBtn = el('button', { class: 'primary' }, isEdit ? 'Save' : 'Add');
 
   let closeModal = () => { root.innerHTML = ''; };
-  const close = () => closeModal();
+  const close = (opts) => closeModal(opts);
   const showErr = (msg) => { errEl.textContent = msg; errEl.style.display = ''; };
 
   // --- Paste-a-URL shortcut (add mode only; edit keeps "blank password = keep
@@ -352,7 +364,7 @@ function openManualProxyModal(existing) {
       } else {
         await apiPOST('/api/v1/manual-proxies', payload);
       }
-      close();
+      close({ deferFocus: true });
       await refreshAll();
     } catch (e) {
       if (e.status === 409 && e.data && e.data.error === 'manual_name_in_use') {
@@ -366,31 +378,29 @@ function openManualProxyModal(existing) {
   };
   submitBtn.addEventListener('click', submit);
 
-  closeModal = mountModal(root,
-    el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
-      el('div', { class: 'modal' },
-        el('h3', {}, isEdit ? 'Edit manual proxy' : 'Add manual proxy'),
-        isEdit ? null : el('div', { class: 'field' }, el('label', {}, 'Proxy URL'), urlInput, urlHintEl),
-        el('div', { class: 'field' }, el('label', {}, 'Name (unique)'), nameInput),
-        el('div', { class: 'field' }, el('label', {}, 'Host'), hostInput),
-        el('div', { class: 'row' },
-          el('div', { class: 'field' }, el('label', {}, 'Port'), portInput),
-          el('div', { class: 'field' }, el('label', {}, 'Protocol'), selectWrap(protocolSelect)),
-        ),
-        el('div', { class: 'field' }, el('label', {}, 'Username (optional)'), usernameInput),
-        el('div', { class: 'field' }, el('label', {}, 'Password (optional)'), passwordInput),
-        el('div', { class: 'field' },
-          el('label', {}, 'Supported SOCKS5 commands', infoTip('What this upstream itself supports. Clients routed to it may use these; others get "command not supported". SOCKS5 only.')),
-          el('div', { class: 'checkbox-group' }, udpLabel, bindLabel),
-        ),
-        errEl,
-        el('div', { class: 'buttons' },
-          el('button', { onclick: close }, 'Cancel'),
-          submitBtn,
-        ),
-      ),
+  closeModal = mountModal(root, [
+    el('h3', {}, isEdit ? 'Edit manual proxy' : 'Add manual proxy'),
+    isEdit ? null : el('div', { class: 'field' }, el('label', {}, 'Proxy URL'), urlInput, urlHintEl),
+    el('div', { class: 'field' }, el('label', {}, 'Name (unique)'), nameInput),
+    el('div', { class: 'field' }, el('label', {}, 'Host'), hostInput),
+    el('div', { class: 'row' },
+      el('div', { class: 'field' }, el('label', {}, 'Port'), portInput),
+      el('div', { class: 'field' }, el('label', {}, 'Protocol'), selectWrap(protocolSelect)),
     ),
-  );
+    el('div', { class: 'field' }, el('label', {}, 'Username (optional)'), usernameInput),
+    el('div', { class: 'field' }, el('label', {}, 'Password (optional)'), passwordInput),
+    el('div', { class: 'field' },
+      el('label', {}, 'Supported SOCKS5 commands', infoTip('What this upstream itself supports. Clients routed to it may use these; others get "command not supported". SOCKS5 only.')),
+      el('div', { class: 'checkbox-group' }, udpLabel, bindLabel),
+    ),
+    errEl,
+    el('div', { class: 'buttons' },
+      el('button', { onclick: () => close() }, 'Cancel'),
+      submitBtn,
+    ),
+  ], {
+    fallbackFocusKeys: isEdit ? [`manual-proxy:edit:${existing.id}`, 'manual-proxy:add'] : ['manual-proxy:add'],
+  });
 }
 
 function systemSection() {
@@ -645,7 +655,7 @@ function webshareSection() {
       el('h2', {}, 'Webshare Proxies'),
       el('div', { class: 'actions' },
         el('button', { class: 'test-latency-btn icon', title: 'Test latency for all proxies', 'aria-label': 'Test latency for all proxies', onclick: () => testLatency() }, icon('clock')),
-        el('button', { class: 'subtle', title: 'Add API key', onclick: () => openAddKeyModal() }, icon('key'), 'Add API Key'),
+        el('button', { class: 'subtle', title: 'Add API key', 'data-focus-key': 'webshare-key:add', onclick: () => openAddKeyModal() }, icon('key'), 'Add API Key'),
       ),
     ),
     el('div', { class: 'section-body flush' },
@@ -668,7 +678,7 @@ function renderKeyCard(key) {
       key.last_synced_at
         ? el('span', { class: 'timestamp' }, formatRelative(key.last_synced_at))
         : el('span', { class: 'timestamp' }, 'never synced'),
-      el('button', { class: 'icon', title: 'Sync', 'aria-label': 'Sync', onclick: () => syncKey(key.id) }, icon('refresh')),
+      el('button', { class: 'icon', title: 'Sync', 'aria-label': 'Sync', 'data-focus-key': `webshare-key:sync:${key.id}`, onclick: () => syncKey(key.id) }, icon('refresh')),
       el('button', { class: 'icon danger-icon', title: 'Delete', 'aria-label': 'Delete', onclick: (e) => armConfirm(e.currentTarget, () => deleteKey(key.id)) }, icon('close')),
     ),
     inlineErrorSlot('key:' + key.id),
@@ -694,7 +704,7 @@ function renderUpstreams(rows) {
         el('div', { class: 'col-host' }, el('span', { class: 'code-chip' }, `${u.host}:${u.port}`)),
         el('div', { class: 'col-lat' }, latencyCell(u.last_latency_ms)),
         el('div', { class: 'col-act' },
-          el('button', { class: 'icon', title: 'Replace proxy', 'aria-label': 'Replace proxy', onclick: () => openReplaceProxyModal(u) }, icon('swap_horiz')),
+          el('button', { class: 'icon', title: 'Replace proxy', 'aria-label': 'Replace proxy', 'data-focus-key': `upstream:replace:${u.id}`, onclick: () => openReplaceProxyModal(u) }, icon('swap_horiz')),
         ),
       ),
     ),
@@ -703,7 +713,6 @@ function renderUpstreams(rows) {
 
 function openReplaceProxyModal(u) {
   const root = document.getElementById('modal-root');
-  root.innerHTML = '';
 
   const resultEl = el('div', { class: 'banner', style: 'display:none' });
   const proxySelectEl = el('select', {});
@@ -716,7 +725,7 @@ function openReplaceProxyModal(u) {
   const replaceBtn = el('button', { class: 'primary' }, 'Replace');
 
   let closeModal = () => { root.innerHTML = ''; };
-  const close = () => closeModal();
+  const close = (opts) => closeModal(opts);
 
   const showResult = (msg, isError) => {
     resultEl.textContent = msg;
@@ -771,7 +780,7 @@ function openReplaceProxyModal(u) {
         showResult(`Would remove ${r.proxies_removed}, add ${r.proxies_added}`, false);
         setLoading(false);
       } else {
-        close();
+        close({ deferFocus: true });
         await refreshAll();
       }
     } catch (e) {
@@ -786,7 +795,10 @@ function openReplaceProxyModal(u) {
   previewBtn.addEventListener('click', () => doReplace(true));
   replaceBtn.addEventListener('click', () => doReplace(false));
 
-  const modal = el('div', { class: 'modal' },
+  setLoading(true);
+  proxySelectEl.disabled = true;
+
+  closeModal = mountModal(root, [
     el('h3', {}, `Replace ${u.display_name}`),
     el('div', { class: 'field' },
       el('label', {}, 'Current proxy'),
@@ -809,20 +821,13 @@ function openReplaceProxyModal(u) {
     ),
     resultEl,
     el('div', { class: 'buttons' },
-      el('button', { onclick: close }, 'Cancel'),
+      el('button', { onclick: () => close() }, 'Cancel'),
       previewBtn,
       replaceBtn,
     ),
-  );
-
-  setLoading(true);
-  proxySelectEl.disabled = true;
-
-  closeModal = mountModal(root,
-    el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
-      modal,
-    ),
-  );
+  ], {
+    fallbackFocusKeys: [`upstream:replace:${u.id}`, `webshare-key:sync:${u.source_api_key_id}`, 'webshare-key:add'],
+  });
 
   apiGET('/api/v1/keys/' + u.source_api_key_id + '/replace-options')
     .then((data) => {
@@ -843,7 +848,7 @@ function usersSection() {
     el('div', { class: 'section-bar' },
       el('h2', {}, 'Users'),
       el('div', { class: 'actions' },
-        el('button', { class: 'icon', title: 'Add user', 'aria-label': 'Add user', onclick: () => openAddUserModal() }, icon('add')),
+        el('button', { class: 'icon', title: 'Add user', 'aria-label': 'Add user', 'data-focus-key': 'user:add', onclick: () => openAddUserModal() }, icon('add')),
       ),
     ),
     el('div', { class: 'section-body flush' },
@@ -930,6 +935,7 @@ function rulesButton(user) {
   const broken = rules.some((r) => !r.upstream_proxy_id);
   return el('button', {
     class: 'rules-btn' + (broken ? ' broken' : ''), title: broken ? 'A rule\'s proxy was deleted' : 'Edit domain rules',
+    'data-focus-key': `user:rules:${user.username}`,
     onclick: () => openRulesModal(user),
   }, broken ? icon('alert', 14) : null, rules.length === 0 ? 'None' : `${rules.length}`);
 }
@@ -940,7 +946,6 @@ function rulesButton(user) {
 // proxy or be removed before Save.
 function openRulesModal(user) {
   const root = document.getElementById('modal-root');
-  root.innerHTML = '';
 
   const upstreamOptions = state.upstreams.map((u) => ({
     value: u.id,
@@ -971,7 +976,7 @@ function openRulesModal(user) {
   (user.rules || []).forEach(addRow);
 
   let closeModal = () => { root.innerHTML = ''; };
-  const close = () => closeModal();
+  const close = (opts) => closeModal(opts);
   const showErr = (msg) => { errEl.textContent = msg; errEl.style.display = ''; };
   saveBtn.addEventListener('click', async () => {
     const rules = [];
@@ -988,7 +993,7 @@ function openRulesModal(user) {
     errEl.style.display = 'none';
     try {
       await apiPUT(`/api/v1/users/${encodeURIComponent(user.username)}/rules`, { rules });
-      close();
+      close({ deferFocus: true });
       await refreshAll();
     } catch (e) {
       showErr(e.message);
@@ -996,22 +1001,20 @@ function openRulesModal(user) {
     }
   });
 
-  closeModal = mountModal(root,
-    el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
-      el('div', { class: 'modal' },
-        el('h3', {}, `Domain rules — ${user.username}`),
-        el('p', { class: 'modal-desc' },
-          'A rule sends a domain and all its subdomains through another proxy. The longest matching domain wins; everything else uses the mapped proxy.'),
-        list,
-        el('button', { onclick: () => addRow(null) }, icon('add', 14), ' Add rule'),
-        errEl,
-        el('div', { class: 'buttons' },
-          el('button', { onclick: close }, 'Cancel'),
-          saveBtn,
-        ),
-      ),
+  closeModal = mountModal(root, [
+    el('h3', {}, `Domain rules — ${user.username}`),
+    el('p', { class: 'modal-desc' },
+      'A rule sends a domain and all its subdomains through another proxy. The longest matching domain wins; everything else uses the mapped proxy.'),
+    list,
+    el('button', { onclick: () => addRow(null) }, icon('add', 14), ' Add rule'),
+    errEl,
+    el('div', { class: 'buttons' },
+      el('button', { onclick: () => close() }, 'Cancel'),
+      saveBtn,
     ),
-  );
+  ], {
+    fallbackFocusKeys: [`user:rules:${user.username}`, 'user:add'],
+  });
 }
 
 // --- Actions ---
@@ -1170,7 +1173,6 @@ async function moveUser(idx, delta) {
 
 function openAddKeyModal() {
   const root = document.getElementById('modal-root');
-  root.innerHTML = '';
 
   const labelInput = inputEl({ autofocus: '' });
   const keyInput = inputEl({ type: 'password' });
@@ -1178,7 +1180,7 @@ function openAddKeyModal() {
   const submitBtn = el('button', { class: 'primary' }, 'Add');
 
   let closeModal = () => { root.innerHTML = ''; };
-  const close = () => closeModal();
+  const close = (opts) => closeModal(opts);
   const submit = async () => {
     if (!labelInput.value || !keyInput.value) {
       errEl.textContent = 'Label and key are required'; errEl.style.display = '';
@@ -1188,7 +1190,7 @@ function openAddKeyModal() {
     errEl.style.display = 'none';
     try {
       await apiPOST('/api/v1/keys', { Label: labelInput.value, APIKey: keyInput.value });
-      close();
+      close({ deferFocus: true });
       await refreshAll();
     } catch (e) {
       errEl.textContent = e.message; errEl.style.display = '';
@@ -1197,25 +1199,22 @@ function openAddKeyModal() {
   };
   submitBtn.addEventListener('click', submit);
 
-  closeModal = mountModal(root,
-    el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
-      el('div', { class: 'modal' },
-        el('h3', {}, 'Add API key'),
-        el('div', { class: 'field' }, el('label', {}, 'Label'), labelInput),
-        el('div', { class: 'field' }, el('label', {}, 'API key (sk_…)'), keyInput),
-        errEl,
-        el('div', { class: 'buttons' },
-          el('button', { onclick: close }, 'Cancel'),
-          submitBtn,
-        ),
-      ),
+  closeModal = mountModal(root, [
+    el('h3', {}, 'Add API key'),
+    el('div', { class: 'field' }, el('label', {}, 'Label'), labelInput),
+    el('div', { class: 'field' }, el('label', {}, 'API key (sk_…)'), keyInput),
+    errEl,
+    el('div', { class: 'buttons' },
+      el('button', { onclick: () => close() }, 'Cancel'),
+      submitBtn,
     ),
-  );
+  ], {
+    fallbackFocusKeys: ['webshare-key:add'],
+  });
 }
 
 function openAddUserModal() {
   const root = document.getElementById('modal-root');
-  root.innerHTML = '';
 
   const usernameInput = inputEl({ autofocus: '' });
   const passwordInput = inputEl({ type: 'password' });
@@ -1229,7 +1228,7 @@ function openAddUserModal() {
   const submitBtn = el('button', { class: 'primary' }, 'Add');
 
   let closeModal = () => { root.innerHTML = ''; };
-  const close = () => closeModal();
+  const close = (opts) => closeModal(opts);
   const submit = async () => {
     const username = usernameInput.value;
     const password = passwordInput.value;
@@ -1244,7 +1243,7 @@ function openAddUserModal() {
       if (upstreamSelect.value) {
         await apiPATCH(`/api/v1/users/${encodeURIComponent(username)}`, { upstream_proxy_id: upstreamSelect.value });
       }
-      close();
+      close({ deferFocus: true });
       await refreshAll();
     } catch (e) {
       errEl.textContent = e.message; errEl.style.display = '';
@@ -1253,21 +1252,19 @@ function openAddUserModal() {
   };
   submitBtn.addEventListener('click', submit);
 
-  closeModal = mountModal(root,
-    el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
-      el('div', { class: 'modal' },
-        el('h3', {}, 'Add user'),
-        el('div', { class: 'field' }, el('label', {}, 'Username'), usernameInput),
-        el('div', { class: 'field' }, el('label', {}, 'Password'), passwordInput),
-        el('div', { class: 'field' }, el('label', {}, 'Mapped Proxy'), selectWrap(upstreamSelect)),
-        errEl,
-        el('div', { class: 'buttons' },
-          el('button', { onclick: close }, 'Cancel'),
-          submitBtn,
-        ),
-      ),
+  closeModal = mountModal(root, [
+    el('h3', {}, 'Add user'),
+    el('div', { class: 'field' }, el('label', {}, 'Username'), usernameInput),
+    el('div', { class: 'field' }, el('label', {}, 'Password'), passwordInput),
+    el('div', { class: 'field' }, el('label', {}, 'Mapped Proxy'), selectWrap(upstreamSelect)),
+    errEl,
+    el('div', { class: 'buttons' },
+      el('button', { onclick: () => close() }, 'Cancel'),
+      submitBtn,
     ),
-  );
+  ], {
+    fallbackFocusKeys: ['user:add'],
+  });
 }
 
 // --- DOM helpers ---
@@ -1411,23 +1408,162 @@ function errorRow(scope, colspan) {
   return banner && el('tr', { class: 'row-error' }, el('td', { colspan: String(colspan) }, banner));
 }
 
-// mountModal attaches a modal backdrop, closes on Escape, and restores focus.
-function mountModal(root, backdrop) {
+let modalSeq = 0;
+
+function findFocusTarget(key) {
+  if (!key) return null;
+  const escaped = typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+    ? CSS.escape(key)
+    : String(key).replace(/["\\]/g, '\\$&');
+  return document.querySelector(`[data-focus-key="${escaped}"]`);
+}
+
+function restoreFocusByKeys(keys, prevFocus) {
+  for (const key of keys) {
+    const target = findFocusTarget(key);
+    if (target && !target.disabled && typeof target.focus === 'function') {
+      target.focus();
+      return;
+    }
+  }
+  if (prevFocus && typeof prevFocus.focus === 'function' && document.contains(prevFocus)) {
+    prevFocus.focus();
+    return;
+  }
+  if ($app) {
+    if (!$app.hasAttribute('tabindex')) $app.setAttribute('tabindex', '-1');
+    $app.focus();
+  }
+}
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not(:disabled)',
+  'input:not(:disabled):not([type="hidden"])',
+  'select:not(:disabled)',
+  'textarea:not(:disabled)',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
+
+function getFocusable(container) {
+  const nodes = Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR));
+  const visible = nodes.filter((n) => {
+    if (n.hidden || n.closest('[hidden]') || n.matches(':disabled')) return false;
+    const style = window.getComputedStyle(n);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+    return n.getClientRects().length > 0;
+  });
+  const seenRadio = new Set();
+  return visible.filter((n) => {
+    if (n.tagName === 'INPUT' && n.type === 'radio' && n.name) {
+      if (seenRadio.has(n.name)) return false;
+      const group = visible.filter((r) => r.tagName === 'INPUT' && r.type === 'radio' && r.name === n.name);
+      const checked = group.find((r) => r.checked);
+      if (checked && n !== checked) return false;
+      seenRadio.add(n.name);
+    }
+    return true;
+  });
+}
+
+function isPointInRect(e, rect) {
+  return e.clientX >= rect.left && e.clientX <= rect.right
+    && e.clientY >= rect.top && e.clientY <= rect.bottom;
+}
+
+// mountModal creates and opens a native <dialog class="modal"> in the top layer,
+// wires aria-labelledby to its <h3> heading, handles Escape and backdrop clicks,
+// and restores focus to the trigger (or fallback) immediately or after render().
+function mountModal(root, content, options = {}) {
+  const prevDialog = root.querySelector('dialog[open]');
+  if (prevDialog) prevDialog.close();
+  root.innerHTML = '';
+  state._pendingFocus = null;
+
   const prevFocus = document.activeElement;
-  const onKey = (e) => {
-    if (e.key === 'Escape') close();
-  };
-  const close = () => {
-    document.removeEventListener('keydown', onKey);
+  const triggerEl = prevFocus && typeof prevFocus.closest === 'function'
+    ? prevFocus.closest('[data-focus-key]')
+    : null;
+  const triggerKey = triggerEl ? triggerEl.getAttribute('data-focus-key') : null;
+  const fallbacks = Array.isArray(options.fallbackFocusKeys)
+    ? options.fallbackFocusKeys
+    : (options.fallbackFocusKey ? [options.fallbackFocusKey] : []);
+  const focusKeys = [...new Set([triggerKey, ...fallbacks].filter(Boolean))];
+
+  const dialog = el('dialog', { class: 'modal' },
+    el('div', { class: 'modal-content' }, content),
+  );
+  const heading = dialog.querySelector('h3');
+  if (heading) {
+    if (!heading.id) heading.id = `modal-title-${++modalSeq}`;
+    dialog.setAttribute('aria-labelledby', heading.id);
+  }
+
+  let closed = false;
+  const close = (opts) => {
+    if (closed) return;
+    closed = true;
+    const deferFocus = Boolean(opts && opts.deferFocus === true);
+    if (deferFocus) {
+      state._pendingFocus = { keys: focusKeys, prevFocus };
+    }
+    if (dialog.open) dialog.close();
     root.innerHTML = '';
-    if (prevFocus && typeof prevFocus.focus === 'function' && document.contains(prevFocus)) {
-      prevFocus.focus();
+    if (!deferFocus) {
+      restoreFocusByKeys(focusKeys, prevFocus);
     }
   };
-  document.addEventListener('keydown', onKey);
-  root.appendChild(backdrop);
-  const first = backdrop.querySelector('[autofocus], input, select, button');
-  if (first && typeof first.focus === 'function') first.focus();
+
+  dialog.addEventListener('cancel', (e) => {
+    e.preventDefault();
+    close();
+  });
+  dialog.addEventListener('close', () => {
+    close();
+  });
+  dialog.addEventListener('keydown', (e) => {
+    if (e.key !== 'Tab') return;
+    const focusable = getFocusable(dialog);
+    if (focusable.length === 0) {
+      e.preventDefault();
+      return;
+    }
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (e.shiftKey) {
+      if (document.activeElement === first || !dialog.contains(document.activeElement)) {
+        e.preventDefault();
+        last.focus();
+      }
+    } else if (document.activeElement === last || !dialog.contains(document.activeElement)) {
+      e.preventDefault();
+      first.focus();
+    }
+  });
+
+  let pointerDownSeen = false;
+  let pointerDownOnBackdrop = false;
+  dialog.addEventListener('pointerdown', (e) => {
+    pointerDownSeen = true;
+    pointerDownOnBackdrop = e.target === dialog && !isPointInRect(e, dialog.getBoundingClientRect());
+  });
+  dialog.addEventListener('click', (e) => {
+    const startedOnBackdrop = !pointerDownSeen || pointerDownOnBackdrop;
+    pointerDownSeen = false;
+    pointerDownOnBackdrop = false;
+    if (e.target !== dialog || !startedOnBackdrop) return;
+    if (e.clientX === 0 && e.clientY === 0) return;
+    if (!isPointInRect(e, dialog.getBoundingClientRect())) {
+      close();
+    }
+  });
+
+  root.appendChild(dialog);
+  dialog.showModal();
+  if (!dialog.contains(document.activeElement) || document.activeElement === dialog) {
+    const first = dialog.querySelector('[autofocus], input:not(:disabled), select:not(:disabled), button:not(:disabled)');
+    if (first && typeof first.focus === 'function') first.focus();
+  }
   return close;
 }
 
@@ -1524,6 +1660,7 @@ refreshAll();
 function midEdit() {
   const focused = document.activeElement;
   return state._uniPwEditing
+    || document.querySelector('#modal-root dialog[open]')
     || document.querySelector('.inline-confirm')
     || (state.settings && JSON.stringify(state.settings) !== state._settingsLoaded)
     || ($app.contains(focused) && focused.matches('input, select'));
