@@ -367,7 +367,7 @@ function openManualProxyModal(existing) {
   submitBtn.addEventListener('click', submit);
 
   closeModal = mountModal(root,
-    el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
+    el('div', { class: 'modal-backdrop' },
       el('div', { class: 'modal' },
         el('h3', {}, isEdit ? 'Edit manual proxy' : 'Add manual proxy'),
         isEdit ? null : el('div', { class: 'field' }, el('label', {}, 'Proxy URL'), urlInput, urlHintEl),
@@ -819,7 +819,7 @@ function openReplaceProxyModal(u) {
   proxySelectEl.disabled = true;
 
   closeModal = mountModal(root,
-    el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
+    el('div', { class: 'modal-backdrop' },
       modal,
     ),
   );
@@ -997,7 +997,7 @@ function openRulesModal(user) {
   });
 
   closeModal = mountModal(root,
-    el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
+    el('div', { class: 'modal-backdrop' },
       el('div', { class: 'modal' },
         el('h3', {}, `Domain rules — ${user.username}`),
         el('p', { class: 'modal-desc' },
@@ -1198,7 +1198,7 @@ function openAddKeyModal() {
   submitBtn.addEventListener('click', submit);
 
   closeModal = mountModal(root,
-    el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
+    el('div', { class: 'modal-backdrop' },
       el('div', { class: 'modal' },
         el('h3', {}, 'Add API key'),
         el('div', { class: 'field' }, el('label', {}, 'Label'), labelInput),
@@ -1254,7 +1254,7 @@ function openAddUserModal() {
   submitBtn.addEventListener('click', submit);
 
   closeModal = mountModal(root,
-    el('div', { class: 'modal-backdrop', onclick: (e) => { if (e.target.classList.contains('modal-backdrop')) close(); } },
+    el('div', { class: 'modal-backdrop' },
       el('div', { class: 'modal' },
         el('h3', {}, 'Add user'),
         el('div', { class: 'field' }, el('label', {}, 'Username'), usernameInput),
@@ -1411,7 +1411,8 @@ function errorRow(scope, colspan) {
   return banner && el('tr', { class: 'row-error' }, el('td', { colspan: String(colspan) }, banner));
 }
 
-// mountModal attaches a modal backdrop, closes on Escape, and restores focus.
+// mountModal attaches a modal backdrop, closes on Escape or backdrop click, and
+// restores focus.
 function mountModal(root, backdrop) {
   const prevFocus = document.activeElement;
   const onKey = (e) => {
@@ -1425,6 +1426,12 @@ function mountModal(root, backdrop) {
     }
   };
   document.addEventListener('keydown', onKey);
+  // A drag between the dialog (e.g. selecting text in an input) and the backdrop,
+  // either way, also fires click on the backdrop, so require press and release there.
+  let pressedBackdrop = false;
+  backdrop.addEventListener('mousedown', (e) => { pressedBackdrop = e.target === backdrop; });
+  backdrop.addEventListener('mouseup', (e) => { if (e.target !== backdrop) pressedBackdrop = false; });
+  backdrop.addEventListener('click', (e) => { if (e.target === backdrop && pressedBackdrop) close(); });
   root.appendChild(backdrop);
   const first = backdrop.querySelector('[autofocus], input, select, button');
   if (first && typeof first.focus === 'function') first.focus();
