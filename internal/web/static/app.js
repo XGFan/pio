@@ -67,7 +67,10 @@ const apiDELETE = (p) => api('DELETE', p);
 
 // --- Refresh ---
 
-async function refreshAll() {
+let refreshSeq = 0;
+
+async function refreshAll({ background = false } = {}) {
+  const seq = ++refreshSeq;
   try {
     const [keys, upstreams, manualProxies, users, settings, proxy, uniPw] = await Promise.all([
       apiGET('/api/v1/keys').catch(() => []),
@@ -78,6 +81,9 @@ async function refreshAll() {
       apiGET('/api/v1/proxy/status').catch(() => ({ running: false })),
       apiGET('/api/v1/settings/universal-password').catch(() => ({ password: '', set: false })),
     ]);
+    // An edit begun, or a newer refresh sent, while these requests were out wins
+    // over a background refresh.
+    if (background && (seq !== refreshSeq || midEdit())) return;
     state.keys = keys || [];
     state.upstreams = upstreams || [];
     state.manualProxies = manualProxies || [];
@@ -1522,4 +1528,4 @@ function midEdit() {
     || (state.settings && JSON.stringify(state.settings) !== state._settingsLoaded)
     || ($app.contains(focused) && focused.matches('input, select'));
 }
-setInterval(() => { if (!midEdit()) refreshAll(); }, 30000);
+setInterval(() => { if (!midEdit()) refreshAll({ background: true }); }, 30000);
