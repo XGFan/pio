@@ -67,35 +67,72 @@ const apiDELETE = (p) => api('DELETE', p);
 
 // --- Refresh ---
 
+const POLL_INTERVAL_MS = 30000;
+
 let refreshSeq = 0;
+let lastPayloadSnapshot = null;
+let lastRefreshAt = 0;
 
 async function refreshAll({ background = false } = {}) {
   const seq = ++refreshSeq;
   try {
-    const [keys, upstreams, manualProxies, users, settings, proxy, uniPw] = await Promise.all([
+    const [keys, upstreams, users, settings, proxy, uniPw] = await Promise.all([
       apiGET('/api/v1/keys').catch(() => []),
       apiGET('/api/v1/upstreams').catch(() => []),
-      apiGET('/api/v1/manual-proxies').catch(() => []),
       apiGET('/api/v1/users').catch(() => []),
       apiGET('/api/v1/settings').catch(() => null),
       apiGET('/api/v1/proxy/status').catch(() => ({ running: false })),
       apiGET('/api/v1/settings/universal-password').catch(() => ({ password: '', set: false })),
     ]);
-    // An edit begun, or a newer refresh sent, while these requests were out wins
-    // over a background refresh.
-    if (background && (seq !== refreshSeq || midEdit())) return;
-    state.keys = keys || [];
-    state.upstreams = upstreams || [];
-    state.manualProxies = manualProxies || [];
-    state.users = users || [];
+    // An edit begun, a newer refresh sent, or the tab hiding while these
+    // requests were out wins over a background refresh.
+    if (background && (seq !== refreshSeq || midEdit() || document.hidden)) return;
+    lastRefreshAt = Date.now();
+
+    const nextKeys = keys || [];
+    const nextUpstreams = upstreams || [];
+    const nextUsers = users || [];
+    const nextProxy = proxy || { running: false };
+    const nextUniPw = (uniPw && uniPw.password) || '';
+    const nextUniPwSet = !!(uniPw && uniPw.set);
+
+    const payloadSnapshot = JSON.stringify([
+      nextKeys,
+      nextUpstreams,
+      nextUsers,
+      settings || null,
+      nextProxy,
+      nextUniPw,
+      nextUniPwSet,
+    ]);
+
+    if (background && payloadSnapshot === lastPayloadSnapshot) {
+      updateRelativeTimestamps();
+      return;
+    }
+
+    const hadUnsavedSettings = !background
+      && state.settings
+      && JSON.stringify(state.settings) !== state._settingsLoaded;
+
+    lastPayloadSnapshot = payloadSnapshot;
+    state.keys = nextKeys;
+    state.upstreams = nextUpstreams;
+    state.manualProxies = nextUpstreams.filter((u) => u.source === 'manual');
+    state.users = nextUsers;
     if (settings) {
       state.settings = settings;
       state._settingsBaseline = settingsFingerprint(settings);
       state._settingsLoaded = JSON.stringify(settings);
     }
-    state.proxy = proxy || { running: false };
-    state.universalPassword = (uniPw && uniPw.password) || '';
-    state.universalPasswordSet = !!(uniPw && uniPw.set);
+    state.proxy = nextProxy;
+    state.universalPassword = nextUniPw;
+    state.universalPasswordSet = nextUniPwSet;
+
+    if (hadUnsavedSettings) {
+      sectionSnapshots.system = null;
+      sectionSnapshots.subscription = null;
+    }
     render();
   } catch (e) {
     // If the very first call returned 401 we already redirected.
@@ -117,12 +154,118 @@ function settingsFingerprint(s) {
 
 const $app = document.getElementById('app');
 
+let sectionNodes = null;
+const sectionSnapshots = {
+  system: null,
+  subscription: null,
+  webshare: null,
+  manualProxies: null,
+  users: null,
+};
+
+function getSectionErrors(prefix) {
+  const out = [];
+  for (const [k, v] of Object.entries(state.errors)) {
+    if (k === prefix || k.startsWith(prefix + ':')) out.push([k, v]);
+  }
+  if (out.length > 1) out.sort((a, b) => a[0].localeCompare(b[0]));
+  return out;
+}
+
+function upstreamOptionsFingerprint(upstreams) {
+  return JSON.stringify(upstreams.map((u) => [u.id, u.display_name, u.source]));
+}
+
+function updateRelativeTimestamps() {
+  const nodes = $app.querySelectorAll('.timestamp[data-ts]');
+  for (const node of nodes) {
+    const next = formatRelative(node.dataset.ts);
+    if (node.textContent !== next) node.textContent = next;
+  }
+}
+
 function render() {
-  $app.innerHTML = '';
-  $app.appendChild(el('div', { class: 'config-row' }, systemSection(), subscriptionSection()));
-  $app.appendChild(webshareSection());
-  $app.appendChild(manualProxiesSection());
-  $app.appendChild(usersSection());
+  const optionsKey = upstreamOptionsFingerprint(state.upstreams);
+  const nextSnapshots = {
+    system: JSON.stringify([
+      state.settings ? [
+        state.settings.proxy_bind,
+        state.settings.proxy_port,
+        state.settings.sync_interval_minutes,
+      ] : null,
+      state._settingsBaseline,
+      state.proxy,
+      state.universalPassword,
+      state.universalPasswordSet,
+      state._uniPwEditing,
+      state._uniPwReveal,
+      state.listenerError,
+    ]),
+    subscription: JSON.stringify([
+      state.settings ? [
+        state.settings.universal_proxy_password_set,
+        state.settings.subscription_enabled,
+        state.settings.subscription_host,
+      ] : null,
+      state.errors.subscription || '',
+    ]),
+    webshare: JSON.stringify([
+      state.keys,
+      state.upstreams.filter((u) => u.source_api_key_id != null),
+      state.errors.webshare || '',
+      getSectionErrors('key'),
+    ]),
+    manualProxies: JSON.stringify([
+      state.manualProxies,
+      getSectionErrors('manual'),
+    ]),
+    users: JSON.stringify([
+      state.users,
+      optionsKey,
+      Object.entries(state.revealedPasswords)
+        .map(([u, info]) => [u, info.value])
+        .sort((a, b) => a[0].localeCompare(b[0])),
+      getSectionErrors('user'),
+    ]),
+  };
+
+  if (!sectionNodes) {
+    sectionNodes = {
+      system: systemSection(),
+      subscription: subscriptionSection(),
+      webshare: webshareSection(),
+      manualProxies: manualProxiesSection(),
+      users: usersSection(optionsKey),
+    };
+    $app.innerHTML = '';
+    $app.appendChild(el('div', { class: 'config-row' }, sectionNodes.system, sectionNodes.subscription));
+    $app.appendChild(sectionNodes.webshare);
+    $app.appendChild(sectionNodes.manualProxies);
+    $app.appendChild(sectionNodes.users);
+    Object.assign(sectionSnapshots, nextSnapshots);
+  } else {
+    const builders = {
+      system: () => systemSection(),
+      subscription: () => subscriptionSection(),
+      webshare: () => webshareSection(),
+      manualProxies: () => manualProxiesSection(),
+      users: () => usersSection(optionsKey),
+    };
+    let webshareRebuilt = false;
+    let systemRebuilt = false;
+    for (const key of Object.keys(builders)) {
+      if (nextSnapshots[key] !== sectionSnapshots[key]) {
+        const nextNode = builders[key]();
+        sectionNodes[key].replaceWith(nextNode);
+        sectionNodes[key] = nextNode;
+        sectionSnapshots[key] = nextSnapshots[key];
+        if (key === 'webshare') webshareRebuilt = true;
+        if (key === 'system') systemRebuilt = true;
+      }
+    }
+    if (!webshareRebuilt) updateRelativeTimestamps();
+    if (!systemRebuilt) return;
+  }
 
   // After a render while editing the universal password, restore focus + caret
   // to its input so an explicit render() (e.g. toggling reveal) is non-destructive.
@@ -618,6 +761,7 @@ async function testLatency() {
   delete state.errors.webshare;
   try { await apiPOST('/api/v1/upstreams/test-latency'); }
   catch (e) { state.errors.webshare = 'Latency test failed: ' + e.message; }
+  finally { btns.forEach(b => { b.disabled = false; b.classList.remove('spinning'); }); }
   await refreshAll();
 }
 
@@ -629,6 +773,7 @@ async function testUpstreamLatency(id, btn) {
   delete state.errors['manual:' + id];
   try { await apiPOST(`/api/v1/upstreams/${encodeURIComponent(id)}/test-latency`); }
   catch (e) { state.errors['manual:' + id] = 'Connectivity test failed: ' + e.message; }
+  finally { if (btn) { btn.disabled = false; btn.classList.remove('spinning'); } }
   await refreshAll();
 }
 
@@ -640,6 +785,16 @@ function latencyCell(ms) {
 }
 
 function webshareSection() {
+  const upstreamsByKey = new Map();
+  for (const u of state.upstreams) {
+    if (u.source_api_key_id == null) continue;
+    let list = upstreamsByKey.get(u.source_api_key_id);
+    if (!list) {
+      list = [];
+      upstreamsByKey.set(u.source_api_key_id, list);
+    }
+    list.push(u);
+  }
   return el('section', { class: 'section-card' },
     el('div', { class: 'section-bar' },
       el('h2', {}, 'Webshare Proxies'),
@@ -652,13 +807,12 @@ function webshareSection() {
       inlineErrorSlot('webshare'),
       state.keys.length === 0
         ? el('div', { class: 'empty' }, 'No API keys configured. Click “Add API Key” to add one.')
-        : el('div', {}, ...state.keys.map(renderKeyCard)),
+        : el('div', {}, ...state.keys.map((key) => renderKeyCard(key, upstreamsByKey.get(key.id) || []))),
     ),
   );
 }
 
-function renderKeyCard(key) {
-  const owned = state.upstreams.filter((u) => u.source_api_key_id === key.id);
+function renderKeyCard(key, owned) {
   return el('div', { class: 'key-card' },
     el('div', { class: 'header' },
       el('span', { class: 'label' }, key.label),
@@ -666,7 +820,7 @@ function renderKeyCard(key) {
         ? el('span', { class: 'err-badge', title: key.last_sync_error }, el('span', { class: 'status-dot' }), 'Sync error')
         : null,
       key.last_synced_at
-        ? el('span', { class: 'timestamp' }, formatRelative(key.last_synced_at))
+        ? el('span', { class: 'timestamp', 'data-ts': key.last_synced_at }, formatRelative(key.last_synced_at))
         : el('span', { class: 'timestamp' }, 'never synced'),
       el('button', { class: 'icon', title: 'Sync', 'aria-label': 'Sync', onclick: () => syncKey(key.id) }, icon('refresh')),
       el('button', { class: 'icon danger-icon', title: 'Delete', 'aria-label': 'Delete', onclick: (e) => armConfirm(e.currentTarget, () => deleteKey(key.id)) }, icon('close')),
@@ -838,7 +992,30 @@ function openReplaceProxyModal(u) {
     });
 }
 
-function usersSection() {
+let cachedUpstreamSelectKey = '';
+let cachedUpstreamSelectTemplate = null;
+
+function getUpstreamSelectTemplate(optionsKey) {
+  if (cachedUpstreamSelectTemplate && cachedUpstreamSelectKey === optionsKey) {
+    return cachedUpstreamSelectTemplate;
+  }
+  const select = document.createElement('select');
+  const blank = document.createElement('option');
+  blank.value = '';
+  blank.textContent = '— (unmapped)';
+  select.appendChild(blank);
+  for (const u of state.upstreams) {
+    const o = document.createElement('option');
+    o.value = String(u.id);
+    o.textContent = u.source === 'manual' ? `${u.display_name} (manual)` : u.display_name;
+    select.appendChild(o);
+  }
+  cachedUpstreamSelectKey = optionsKey;
+  cachedUpstreamSelectTemplate = select;
+  return select;
+}
+
+function usersSection(optionsKey) {
   return el('section', { class: 'section-card' },
     el('div', { class: 'section-bar' },
       el('h2', {}, 'Users'),
@@ -849,29 +1026,25 @@ function usersSection() {
     el('div', { class: 'section-body flush' },
       state.users.length === 0
         ? el('div', { class: 'empty' }, 'No users yet. Click + to add one.')
-        : renderUsersTable(),
+        : renderUsersTable(optionsKey),
     ),
   );
 }
 
-function renderUsersTable() {
-  const upstreamOptions = [{ value: '', label: '— (unmapped)' }]
-    .concat(state.upstreams.map((u) => ({
-      value: u.id,
-      label: u.source === 'manual' ? `${u.display_name} (manual)` : u.display_name,
-    })));
+function renderUsersTable(optionsKey) {
+  const selectTemplate = getUpstreamSelectTemplate(optionsKey || upstreamOptionsFingerprint(state.upstreams));
 
   const tbody = el('tbody', {}, ...state.users.map((user, idx) => {
     const revealed = state.revealedPasswords[user.username];
+    const select = selectTemplate.cloneNode(true);
+    const targetVal = user.upstream_proxy_id == null ? '' : String(user.upstream_proxy_id);
+    select.value = targetVal;
+    if (select.value !== targetVal) select.selectedIndex = 0;
+    select.addEventListener('change', (e) => setMapping(user.username, e.target.value || null));
+
     return [el('tr', {},
       el('td', {}, user.username),
-      el('td', {},
-        selectWrap(selectEl(
-          { onchange: (e) => setMapping(user.username, e.target.value || null) },
-          upstreamOptions,
-          user.upstream_proxy_id || '',
-        )),
-      ),
+      el('td', {}, selectWrap(select)),
       el('td', {}, rulesButton(user)),
       el('td', {},
         el('div', { class: 'row password-cell' },
@@ -1533,6 +1706,22 @@ function midEdit() {
   return state._uniPwEditing
     || document.querySelector('.inline-confirm')
     || (state.settings && JSON.stringify(state.settings) !== state._settingsLoaded)
-    || ($app.contains(focused) && focused.matches('input, select'));
+    || !!(focused && $app.contains(focused) && focused.matches('input, select'));
 }
-setInterval(() => { if (!midEdit()) refreshAll({ background: true }); }, 30000);
+setInterval(() => {
+  if (!document.hidden && !midEdit()) refreshAll({ background: true });
+}, POLL_INTERVAL_MS);
+
+let wasHidden = !!document.hidden;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    wasHidden = true;
+    return;
+  }
+  const stale = Date.now() - lastRefreshAt >= POLL_INTERVAL_MS;
+  const shouldRefresh = wasHidden || stale;
+  wasHidden = false;
+  if (shouldRefresh && !midEdit()) {
+    refreshAll({ background: true });
+  }
+});
