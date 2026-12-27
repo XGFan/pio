@@ -74,13 +74,14 @@ async function addSubscription(rawUrl) {
     normalized = new URL(rawUrl).toString();
   } catch {
     showAddError('Enter a valid subscription URL.');
+    els.subUrl.focus();
     return;
   }
   const sub = { url: normalized, proxies: [], error: '' };
   await fetchSubscription(sub);
   await setSubscription(sub);
   els.subUrl.value = '';
-  await render();
+  await render({ type: 'firstProxy' });
 }
 
 async function refreshSubscription() {
@@ -88,12 +89,12 @@ async function refreshSubscription() {
   if (!subscription) return;
   await fetchSubscription(subscription);
   await setSubscription(subscription);
-  await render();
+  await render({ type: 'refresh' });
 }
 
 async function removeSubscription() {
   await setSubscription(null);
-  await render();
+  await render({ type: 'subUrl' });
 }
 
 async function selectProxy(proxyId) {
@@ -107,7 +108,7 @@ async function selectProxy(proxyId) {
     showAddError(`Could not apply proxy: ${resp ? resp.error : 'no response'}`);
     return;
   }
-  await render();
+  await render({ type: 'proxy', id: proxyId });
 }
 
 // disableProxy turns the proxy off (direct connection). This is the "Disable"
@@ -118,16 +119,18 @@ async function disableProxy() {
     showAddError(`Could not disable proxy: ${resp ? resp.error : 'no response'}`);
     return;
   }
-  await render();
+  await render({ type: 'firstProxy' });
 }
 
 function renderProxy(proxy, activeProxy) {
   const node = els.proxyTpl.content.firstElementChild.cloneNode(true);
-  if (activeProxy && activeProxy.id === proxy.id) node.classList.add('selected');
+  const isSelected = Boolean(activeProxy && activeProxy.id === proxy.id);
+  if (isSelected) node.classList.add('selected');
   node.querySelector('[data-name]').textContent = proxy.name;
-  node
-    .querySelector('.proxy-btn')
-    .addEventListener('click', () => selectProxy(proxy.id));
+  const btn = node.querySelector('.proxy-btn');
+  btn.setAttribute('aria-pressed', String(isSelected));
+  btn.dataset.proxyId = proxy.id;
+  btn.addEventListener('click', () => selectProxy(proxy.id));
   return node;
 }
 
@@ -177,7 +180,37 @@ function renderSubscription(sub, activeProxy) {
   return node;
 }
 
-async function render() {
+function findProxyButton(proxyId) {
+  for (const btn of els.subs.querySelectorAll('.proxy-btn')) {
+    if (btn.dataset.proxyId === proxyId) return btn;
+  }
+  return null;
+}
+
+function isFocusable(el) {
+  return Boolean(el && !el.hidden && !el.closest('[hidden]'));
+}
+
+function restoreFocus(focusTarget) {
+  if (!focusTarget) return;
+  const candidates = [];
+  if (focusTarget.type === 'proxy') {
+    candidates.push(findProxyButton(focusTarget.id));
+  } else if (focusTarget.type === 'refresh') {
+    candidates.push(els.subs.querySelector('[data-act="refresh"]'));
+  } else if (focusTarget.type === 'subUrl') {
+    candidates.push(els.subUrl);
+  }
+  candidates.push(
+    els.subs.querySelector('.proxy-btn'),
+    els.subs.querySelector('[data-act="refresh"]'),
+    els.subUrl,
+  );
+  const target = candidates.find(isFocusable);
+  if (target) target.focus();
+}
+
+async function render(focusTarget = null) {
   const { subscription, activeProxy } = await getState();
 
   // Active bar + status pill. The Disable button only shows when a proxy is on.
@@ -204,9 +237,10 @@ async function render() {
     empty.className = 'empty';
     empty.textContent = 'No subscription configured. Add a PIO subscription URL above to get started.';
     els.subs.appendChild(empty);
-    return;
+  } else {
+    els.subs.appendChild(renderSubscription(subscription, activeProxy));
   }
-  els.subs.appendChild(renderSubscription(subscription, activeProxy));
+  restoreFocus(focusTarget);
 }
 
 els.addForm.addEventListener('submit', (e) => {
