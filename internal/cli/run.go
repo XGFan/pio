@@ -467,12 +467,8 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 	case <-allClosed(reg):
 	case <-graceTimer.C:
 	}
-	// Final hammer: force-close every conn by upstream. CloseByUpstream
-	// scans every connection; the (user, upstream) index would miss
-	// rule-routed ones, which hang off no CancelGroup.
-	for _, c := range reg.SnapshotAll() {
-		_ = reg.CloseByUpstream(c.UpstreamID)
-	}
+	// Final hammer: force-close every remaining connection in one pass.
+	_ = reg.CloseAll()
 
 	wg.Wait()
 	lset.Stop() // release listener sockets cleanly on shutdown

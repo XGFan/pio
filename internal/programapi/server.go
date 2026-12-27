@@ -491,24 +491,16 @@ func (s *Server) listConnections(_ context.Context, in *listConnectionsInput) (*
 		afterID = cur.LastID
 	}
 
-	var snaps []registry.Snapshot
+	var (
+		snaps   []registry.Snapshot
+		hasMore bool
+	)
 	if s.deps.Registry != nil {
-		snaps = s.deps.Registry.SnapshotAll()
+		snaps, hasMore = s.deps.Registry.SnapshotPage(afterID, in.Limit)
 	}
-	slices.SortFunc(snaps, func(a, b registry.Snapshot) int {
-		return cmp.Compare(a.ID, b.ID)
-	})
 
-	items := make([]Connection, 0, in.Limit)
-	hasMore := false
+	items := make([]Connection, 0, len(snaps))
 	for _, c := range snaps {
-		if afterID > 0 && c.ID <= afterID {
-			continue
-		}
-		if len(items) == in.Limit {
-			hasMore = true
-			break
-		}
 		items = append(items, Connection{
 			ID:         c.ID,
 			Username:   c.Username,
@@ -524,7 +516,7 @@ func (s *Server) listConnections(_ context.Context, in *listConnectionsInput) (*
 	}
 
 	var nextCursor *string
-	if hasMore {
+	if hasMore && len(items) > 0 {
 		encoded := apikit.EncodeCursor(connectionCursor{LastID: items[len(items)-1].ID})
 		nextCursor = &encoded
 	}
