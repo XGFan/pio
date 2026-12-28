@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
-	"mime"
 	"net"
 	"net/http"
 	"strconv"
@@ -163,8 +162,8 @@ func (s *Server) handler() http.Handler {
 	r.Get("/app", s.requireAuth(serveStatic("index.html")))
 	r.Handle("/assets/*", http.StripPrefix("/assets/", http.FileServerFS(staticFS)))
 
-	r.With(csrf.Handler, requireJSONContentType).Post("/web/api/login", s.loginHandler)
-	r.With(csrf.Handler, requireJSONContentType).Post("/web/api/logout", s.logoutHandler)
+	r.With(csrf.Handler).Post("/web/api/login", s.loginHandler)
+	r.With(csrf.Handler).Post("/web/api/logout", s.logoutHandler)
 	r.Get("/web/api/session", s.sessionStatusHandler)
 
 	// Public subscription endpoint: query-param auth only, no cookie. Mounted
@@ -173,9 +172,9 @@ func (s *Server) handler() http.Handler {
 		r.Method(http.MethodGet, "/subscription", s.opts.SubscriptionHandler)
 	}
 
-	// /api/v1/* is forwarded to the embedded api handler behind CSRF, JSON
-	// Content-Type, and auth checks.
-	r.With(csrf.Handler, requireJSONContentType, s.requireAuthAPI).Handle("/api/v1/*", s.opts.APIHandler)
+	// /api/v1/* is forwarded to the embedded api handler behind CSRF and auth
+	// checks.
+	r.With(csrf.Handler, s.requireAuthAPI).Handle("/api/v1/*", s.opts.APIHandler)
 
 	return r
 }
@@ -284,24 +283,6 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		}
 		next(w, r)
 	}
-}
-
-// requireJSONContentType enforces Content-Type: application/json on POST, PUT,
-// and PATCH requests as defense-in-depth against CORS-safelisted simple
-// requests (e.g. text/plain, application/x-www-form-urlencoded, or
-// multipart/form-data) reaching JSON API endpoints.
-func requireJSONContentType(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodPost, http.MethodPut, http.MethodPatch:
-			mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-			if err != nil || mediaType != "application/json" {
-				writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
-				return
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 // requireAuthAPI wraps the /api/v1/* mount: returns 401 JSON when the request

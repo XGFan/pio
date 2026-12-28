@@ -141,8 +141,7 @@ func TestLogout_RevokesSession(t *testing.T) {
 	}
 
 	// Logout.
-	req = httptest.NewRequest("POST", "/web/api/logout", strings.NewReader(`{}`))
-	req.Header.Set("Content-Type", "application/json")
+	req = httptest.NewRequest("POST", "/web/api/logout", nil)
 	req.AddCookie(cookie)
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -692,7 +691,7 @@ func TestForwardAuth_TrustedHosts(t *testing.T) {
 	}
 }
 
-// --- CSRF & Content-Type protection -----------------------------------------
+// --- CSRF protection --------------------------------------------------------
 
 func assertJSONError(t *testing.T, rec *httptest.ResponseRecorder, wantCode int) {
 	t.Helper()
@@ -829,109 +828,6 @@ func TestCSRF_CrossOriginAndSameSiteRejected(t *testing.T) {
 						assertJSONError(t, rec, http.StatusForbidden)
 						if called {
 							t.Fatal("inner API handler was invoked despite CSRF rejection")
-						}
-					})
-				}
-			}
-		})
-	}
-}
-
-func TestCSRF_ContentTypeEnforced(t *testing.T) {
-	modes := []struct {
-		name string
-		opts func(apiHandler http.Handler) Options
-		auth func(t *testing.T, h http.Handler, req *http.Request)
-	}{
-		{
-			name: "forward-auth",
-			opts: func(apiHandler http.Handler) Options {
-				return Options{
-					Bind:         "127.0.0.1:0",
-					AuthMode:     AuthModeForwardAuth,
-					TrustedHosts: []string{"pio.test4x.com"},
-					APIHandler:   apiHandler,
-				}
-			},
-			auth: func(t *testing.T, _ http.Handler, req *http.Request) {
-				req.Header.Set("Remote-Email", "admin@example.com")
-			},
-		},
-		{
-			name: "password",
-			opts: func(apiHandler http.Handler) Options {
-				return Options{
-					Bind:       "127.0.0.1:0",
-					AuthMode:   AuthModePassword,
-					Password:   "secret",
-					APIHandler: apiHandler,
-				}
-			},
-			auth: func() func(t *testing.T, h http.Handler, req *http.Request) {
-				var c *http.Cookie
-				return func(t *testing.T, h http.Handler, req *http.Request) {
-					if c == nil {
-						c = loginAndCookie(t, h, "secret")
-					}
-					req.AddCookie(c)
-				}
-			}(),
-		},
-	}
-
-	badTypes := []string{
-		"",
-		"text/plain",
-		"text/plain; charset=utf-8",
-		"application/x-www-form-urlencoded",
-		"multipart/form-data; boundary=----abc",
-	}
-
-	endpoints := []struct {
-		method string
-		path   string
-	}{
-		{http.MethodPost, "/api/v1/users"},
-		{http.MethodPut, "/api/v1/settings"},
-		{http.MethodPatch, "/api/v1/users/alice"},
-		{http.MethodPost, "/web/api/login"},
-		{http.MethodPost, "/web/api/logout"},
-	}
-
-	for _, mode := range modes {
-		t.Run(mode.name, func(t *testing.T) {
-			called := false
-			srv, err := New(mode.opts(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				called = true
-				w.WriteHeader(http.StatusOK)
-			})))
-			if err != nil {
-				t.Fatalf("New: %v", err)
-			}
-			h := srv.handler()
-
-			for _, ep := range endpoints {
-				for _, ct := range badTypes {
-					label := ct
-					if label == "" {
-						label = "missing"
-					}
-					t.Run(ep.method+"_"+ep.path+"_"+label, func(t *testing.T) {
-						called = false
-						req := httptest.NewRequest(ep.method, ep.path, strings.NewReader(`{}`))
-						req.Host = "pio.test4x.com"
-						req.Header.Set("Sec-Fetch-Site", "same-origin")
-						req.Header.Set("Origin", "https://pio.test4x.com")
-						if ct != "" {
-							req.Header.Set("Content-Type", ct)
-						}
-						mode.auth(t, h, req)
-
-						rec := httptest.NewRecorder()
-						h.ServeHTTP(rec, req)
-						assertJSONError(t, rec, http.StatusUnsupportedMediaType)
-						if called {
-							t.Fatal("inner API handler was invoked despite invalid Content-Type")
 						}
 					})
 				}
