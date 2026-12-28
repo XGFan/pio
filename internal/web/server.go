@@ -152,13 +152,18 @@ func (s *Server) Shutdown(ctx context.Context) error {
 func (s *Server) handler() http.Handler {
 	r := chi.NewRouter()
 
+	csrf := http.NewCrossOriginProtection()
+	csrf.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "cross-origin request forbidden"})
+	}))
+
 	r.Get("/", s.rootHandler)
 	r.Get("/login", s.loginPageHandler)
 	r.Get("/app", s.requireAuth(serveStatic("index.html")))
 	r.Handle("/assets/*", http.StripPrefix("/assets/", http.FileServerFS(staticFS)))
 
-	r.Post("/web/api/login", s.loginHandler)
-	r.Post("/web/api/logout", s.logoutHandler)
+	r.With(csrf.Handler).Post("/web/api/login", s.loginHandler)
+	r.With(csrf.Handler).Post("/web/api/logout", s.logoutHandler)
 	r.Get("/web/api/session", s.sessionStatusHandler)
 
 	// Public subscription endpoint: query-param auth only, no cookie. Mounted
@@ -167,8 +172,9 @@ func (s *Server) handler() http.Handler {
 		r.Method(http.MethodGet, "/subscription", s.opts.SubscriptionHandler)
 	}
 
-	// /api/v1/* is forwarded to the embedded api handler behind auth.
-	r.With(s.requireAuthAPI).Handle("/api/v1/*", s.opts.APIHandler)
+	// /api/v1/* is forwarded to the embedded api handler behind CSRF and auth
+	// checks.
+	r.With(csrf.Handler, s.requireAuthAPI).Handle("/api/v1/*", s.opts.APIHandler)
 
 	return r
 }
