@@ -182,16 +182,7 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 	apiSrv := api.New(api.Deps{
 		DB: db, MasterKey: masterKey, Core: core, Registry: reg, Hub: hub,
 		DenyList: denyList, DataDir: dir,
-		SyncKey: func(ctx context.Context, keyID int64) error {
-			err := syncSvc.SyncKey(ctx, keyID)
-			if err == nil {
-				_ = core.RebuildAfterSync(ctx, func(u, oldUp string) {
-					reg.CloseByUserUpstream(u, oldUp)
-					hub.Broadcast("mapping_broken", map[string]any{"username": u, "old_upstream_id": oldUp})
-				})
-			}
-			return err
-		},
+		SyncKey: syncSvc.SyncKey,
 		StartProxy:           nil, // wired below
 		StopProxy:            nil, // wired below
 		ProxyStatus:          nil, // wired below

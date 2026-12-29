@@ -291,3 +291,43 @@ func TestListManualProxies_FiltersWebshare(t *testing.T) {
 		t.Errorf("got %q", manuals[0].ManualName)
 	}
 }
+
+func TestGetResolvedUpstream(t *testing.T) {
+	db := store.MustOpenInMemoryTest(t)
+	mk := mustKey(t)
+	ctx := context.Background()
+
+	withPwdID, err := repo.InsertManualProxy(ctx, db.DB, mk, repo.ManualProxyInput{
+		Name: "with-pwd", Host: "10.0.0.1", Port: 8080, Protocol: repo.ProtocolHTTP,
+		Username: "u", Password: "secret-password",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noPwdID, err := repo.InsertManualProxy(ctx, db.DB, mk, repo.ManualProxyInput{
+		Name: "no-pwd", Host: "10.0.0.2", Port: 8081, Protocol: repo.ProtocolSOCKS5,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := repo.GetResolvedUpstream(ctx, db.DB, mk, withPwdID)
+	if err != nil {
+		t.Fatalf("GetResolvedUpstream(withPwdID): %v", err)
+	}
+	if got.ID != withPwdID || got.Host != "10.0.0.1" || got.Port != 8080 || got.Password != "secret-password" {
+		t.Fatalf("got %+v", got)
+	}
+
+	gotNoPwd, err := repo.GetResolvedUpstream(ctx, db.DB, mk, noPwdID)
+	if err != nil {
+		t.Fatalf("GetResolvedUpstream(noPwdID): %v", err)
+	}
+	if gotNoPwd.ID != noPwdID || gotNoPwd.Password != "" {
+		t.Fatalf("got %+v, want empty password", gotNoPwd)
+	}
+
+	if _, err := repo.GetResolvedUpstream(ctx, db.DB, mk, "nonexistent"); !errors.Is(err, repo.ErrNotFound) {
+		t.Fatalf("GetResolvedUpstream(nonexistent) = %v, want ErrNotFound", err)
+	}
+}

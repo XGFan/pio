@@ -401,8 +401,8 @@ func (s *Server) addManualProxy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	// Rehydrate so the new upstream is immediately routable.
-	if err := s.deps.Core.RebuildAfterSync(r.Context(), func(u, oldUp string) {
+	// Incrementally add the new upstream so it is immediately routable.
+	if err := s.deps.Core.SwapUpstreamUpsert(r.Context(), id, func(u, oldUp string) {
 		s.deps.Registry.CloseByUserUpstream(u, oldUp)
 	}); err != nil {
 		writeErr(w, 500, "rebuild: "+err.Error())
@@ -442,9 +442,8 @@ func (s *Server) patchManualProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	// Edits to host/port/protocol/creds must be picked up by routing AND
 	// any in-flight bridges that captured the pre-edit upstream tuple must
-	// be torn down. RebuildAfterSync only rotates CancelGroups on Broken
-	// transitions, so use the dedicated upstream-change helper.
-	if err := s.deps.Core.RebuildForUpstreamChange(r.Context(), id, func(u, oldUp string) {
+	// be torn down.
+	if err := s.deps.Core.SwapUpstreamUpsert(r.Context(), id, func(u, oldUp string) {
 		s.deps.Registry.CloseByUserUpstream(u, oldUp)
 	}); err != nil {
 		writeErr(w, 500, "rebuild: "+err.Error())
@@ -476,7 +475,7 @@ func (s *Server) deleteManualProxy(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if err := s.deps.Core.RebuildAfterSync(r.Context(), func(u, oldUp string) {
+	if err := s.deps.Core.SwapUpstreamDelete(id, func(u, oldUp string) {
 		s.deps.Registry.CloseByUserUpstream(u, oldUp)
 	}); err != nil {
 		writeErr(w, 500, "rebuild: "+err.Error())
@@ -666,8 +665,8 @@ func (s *Server) addUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	// Rehydrate routing so the new user is immediately routable.
-	_ = s.deps.Core.Hydrate(r.Context())
+	// Incrementally add the new user so it is immediately routable.
+	_ = s.deps.Core.SwapAddUser(in.Username, in.Password)
 	writeJSON(w, 201, map[string]string{"username": in.Username})
 }
 
@@ -687,7 +686,7 @@ func (s *Server) patchUser(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, 500, err.Error())
 			return
 		}
-		_ = s.deps.Core.Hydrate(r.Context())
+		_ = s.deps.Core.SwapUserPassword(username, *in.Password)
 	}
 	if in.UpstreamProxyID != nil {
 		newID := ""
@@ -717,7 +716,7 @@ func (s *Server) deleteUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	closed := s.deps.Registry.CloseByUsername(username)
-	_ = s.deps.Core.Hydrate(r.Context())
+	_ = s.deps.Core.SwapDeleteUser(username)
 	writeJSON(w, 200, map[string]any{"deleted": username, "closed_connections": closed})
 }
 
@@ -829,7 +828,7 @@ func (s *Server) putUniversalPassword(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if err := s.deps.Core.Hydrate(r.Context()); err != nil {
+	if err := s.deps.Core.SwapUniversalPassword(in.Password); err != nil {
 		writeErr(w, 500, "rehydrate: "+err.Error())
 		return
 	}

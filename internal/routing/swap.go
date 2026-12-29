@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/guofan/pio/internal/model"
 	"github.com/guofan/pio/internal/repo"
 )
 
@@ -283,6 +284,360 @@ func (c *Core) RebuildForUpstreamChange(ctx context.Context, changedID string, o
 				oldRU.CancelGroup.Cancel()
 			}
 			onUpstreamChanged(r.username, r.oldUpstreamID)
+		}
+	}
+	return nil
+}
+
+// SwapAddUser inserts a newly-created unmapped local user (Broken: true) into
+// the routing snapshot without scanning SQLite or reallocating existing users
+// or upstreams.
+func (c *Core) SwapAddUser(username, passwordPlain string) error {
+	c.mappingChangeMu.Lock()
+	defer c.mappingChangeMu.Unlock()
+
+	cur := c.Snapshot()
+	if cur == nil {
+		return errors.New("routing: state not hydrated")
+	}
+
+	newUsers := make(map[string]*ResolvedUser, len(cur.Users)+1)
+	for u, ru := range cur.Users {
+		newUsers[u] = ru
+	}
+	newUsers[username] = &ResolvedUser{
+		Username:      username,
+		PasswordPlain: passwordPlain,
+		Broken:        true,
+		CancelGroup:   NewCancelGroup(),
+	}
+	c.Swap(&RoutingState{
+		Users:         newUsers,
+		Upstreams:     cur.Upstreams,
+		ByDisplayName: cur.ByDisplayName,
+		UniversalPwd:  cur.UniversalPwd,
+		Version:       cur.Version + 1,
+		BuiltAt:       time.Now().UTC(),
+	})
+	return nil
+}
+
+// SwapUserPassword updates a single local user's PasswordPlain in the routing
+// snapshot while preserving their CancelGroup, Upstream, and Rules, and sharing
+// all other users, upstreams, display-name routes, and universal password.
+func (c *Core) SwapUserPassword(username, passwordPlain string) error {
+	c.mappingChangeMu.Lock()
+	defer c.mappingChangeMu.Unlock()
+
+	cur := c.Snapshot()
+	if cur == nil {
+		return errors.New("routing: state not hydrated")
+	}
+	oldUser, exists := cur.Users[username]
+	if !exists {
+		return repo.ErrNotFound
+	}
+
+	nu := *oldUser
+	nu.PasswordPlain = passwordPlain
+
+	newUsers := make(map[string]*ResolvedUser, len(cur.Users))
+	for u, ru := range cur.Users {
+		newUsers[u] = ru
+	}
+	newUsers[username] = &nu
+
+	c.Swap(&RoutingState{
+		Users:         newUsers,
+		Upstreams:     cur.Upstreams,
+		ByDisplayName: cur.ByDisplayName,
+		UniversalPwd:  cur.UniversalPwd,
+		Version:       cur.Version + 1,
+		BuiltAt:       time.Now().UTC(),
+	})
+	return nil
+}
+
+// SwapDeleteUser removes a local user from the routing snapshot and cancels
+// the removed user's old CancelGroup outside both locks.
+func (c *Core) SwapDeleteUser(username string) error {
+	var oldCancelGroup *CancelGroup
+
+	c.mappingChangeMu.Lock()
+	cur := c.Snapshot()
+	if cur == nil {
+		c.mappingChangeMu.Unlock()
+		return errors.New("routing: state not hydrated")
+	}
+	oldUser, exists := cur.Users[username]
+	if !exists {
+		c.mappingChangeMu.Unlock()
+		return repo.ErrNotFound
+	}
+	oldCancelGroup = oldUser.CancelGroup
+
+	newUsers := make(map[string]*ResolvedUser, len(cur.Users)-1)
+	for u, ru := range cur.Users {
+		if u == username {
+			continue
+		}
+		newUsers[u] = ru
+	}
+	c.Swap(&RoutingState{
+		Users:         newUsers,
+		Upstreams:     cur.Upstreams,
+		ByDisplayName: cur.ByDisplayName,
+		UniversalPwd:  cur.UniversalPwd,
+		Version:       cur.Version + 1,
+		BuiltAt:       time.Now().UTC(),
+	})
+	c.mappingChangeMu.Unlock()
+
+	if oldCancelGroup != nil {
+		oldCancelGroup.Cancel()
+	}
+	return nil
+}
+
+// SwapUniversalPassword replaces only UniversalPwd in the routing snapshot,
+// sharing Users, Upstreams, and ByDisplayName directly.
+func (c *Core) SwapUniversalPassword(passwordPlain string) error {
+	c.mappingChangeMu.Lock()
+	defer c.mappingChangeMu.Unlock()
+
+	cur := c.Snapshot()
+	if cur == nil {
+		return errors.New("routing: state not hydrated")
+	}
+	c.Swap(&RoutingState{
+		Users:         cur.Users,
+		Upstreams:     cur.Upstreams,
+		ByDisplayName: cur.ByDisplayName,
+		UniversalPwd:  passwordPlain,
+		Version:       cur.Version + 1,
+		BuiltAt:       time.Now().UTC(),
+	})
+	return nil
+}
+
+// updateDisplayNameRoutes incrementally reconciles only oldName and newName in
+// ByDisplayName after a single upstream insert, update, or delete. Unaffected
+// display names preserve their existing *DisplayNameRoute (and CancelGroup).
+func updateDisplayNameRoutes(
+	curRoutes map[string]*DisplayNameRoute,
+	newUpstreams map[string]*repo.ResolvedUpstream,
+	oldName, newName string,
+) map[string]*DisplayNameRoute {
+	if oldName == "" && newName == "" {
+		return curRoutes
+	}
+	routes := make(map[string]*DisplayNameRoute, len(curRoutes)+1)
+	for name, route := range curRoutes {
+		routes[name] = route
+	}
+
+	var oldCount, newCount int
+	var oldMatch, newMatch *repo.ResolvedUpstream
+	same := oldName == newName
+	for _, up := range newUpstreams {
+		if oldName != "" && up.DisplayName == oldName {
+			oldCount++
+			oldMatch = up
+		}
+		if !same && newName != "" && up.DisplayName == newName {
+			newCount++
+			newMatch = up
+		}
+	}
+
+	if oldName != "" {
+		if oldCount == 1 {
+			routes[oldName] = &DisplayNameRoute{
+				Upstream:    &oldMatch.UpstreamProxy,
+				UpstreamPwd: oldMatch.Password,
+				CancelGroup: NewCancelGroup(),
+			}
+		} else {
+			delete(routes, oldName)
+		}
+	}
+	if !same && newName != "" {
+		if newCount == 1 {
+			routes[newName] = &DisplayNameRoute{
+				Upstream:    &newMatch.UpstreamProxy,
+				UpstreamPwd: newMatch.Password,
+				CancelGroup: NewCancelGroup(),
+			}
+		} else {
+			delete(routes, newName)
+		}
+	}
+	return routes
+}
+
+func ruleSpecsReferenceUpstream(specs []model.UserRule, upstreamID string) bool {
+	for _, s := range specs {
+		if s.UpstreamProxyID != nil && *s.UpstreamProxyID == upstreamID {
+			return true
+		}
+	}
+	return false
+}
+
+// SwapUpstreamUpsert fetches and decrypts a single upstream row by id, updates
+// Upstreams, ByDisplayName, and only affected Users via copy-on-write, swaps
+// the snapshot, and rotates/cancels CancelGroups outside both locks for users
+// mapped to id.
+func (c *Core) SwapUpstreamUpsert(ctx context.Context, id string, onUpstreamChanged func(username, oldUpstreamID string)) error {
+	if id == "" {
+		return fmt.Errorf("routing: SwapUpstreamUpsert requires a non-empty upstream id")
+	}
+
+	var cur *RoutingState
+	var rotated []brokenInfo
+
+	c.mappingChangeMu.Lock()
+	cur = c.Snapshot()
+	if cur == nil {
+		c.mappingChangeMu.Unlock()
+		return errors.New("routing: state not hydrated")
+	}
+	up, err := repo.GetResolvedUpstream(ctx, c.db, c.masterKey, id)
+	if err != nil {
+		c.mappingChangeMu.Unlock()
+		return fmt.Errorf("get upstream %s: %w", id, err)
+	}
+
+	var oldName string
+	if oldUp, ok := cur.Upstreams[id]; ok {
+		oldName = oldUp.DisplayName
+	}
+
+	newUpstreams := make(map[string]*repo.ResolvedUpstream, len(cur.Upstreams)+1)
+	for k, v := range cur.Upstreams {
+		newUpstreams[k] = v
+	}
+	newUpstreams[id] = up
+
+	newByDisplayName := updateDisplayNameRoutes(cur.ByDisplayName, newUpstreams, oldName, up.DisplayName)
+
+	newUsers := make(map[string]*ResolvedUser, len(cur.Users))
+	for username, ru := range cur.Users {
+		matchesDefault := ru.UpstreamID == id
+		matchesRule := ruleSpecsReferenceUpstream(ru.RuleSpecs, id)
+		if !matchesDefault && !matchesRule {
+			newUsers[username] = ru
+			continue
+		}
+		nru := *ru
+		if matchesDefault {
+			nru.Upstream = &up.UpstreamProxy
+			nru.UpstreamPwd = up.Password
+			nru.Broken = false
+			nru.CancelGroup = NewCancelGroup()
+			rotated = append(rotated, brokenInfo{username: username, oldUpstreamID: ru.UpstreamID})
+		}
+		if matchesRule {
+			nru.Rules = resolveRules(ru.RuleSpecs, newUpstreams)
+		}
+		newUsers[username] = &nru
+	}
+
+	c.Swap(&RoutingState{
+		Users:         newUsers,
+		Upstreams:     newUpstreams,
+		ByDisplayName: newByDisplayName,
+		UniversalPwd:  cur.UniversalPwd,
+		Version:       cur.Version + 1,
+		BuiltAt:       time.Now().UTC(),
+	})
+	c.mappingChangeMu.Unlock()
+
+	for _, r := range rotated {
+		if oldRU, ok := cur.Users[r.username]; ok && oldRU.CancelGroup != nil {
+			oldRU.CancelGroup.Cancel()
+		}
+		if onUpstreamChanged != nil {
+			onUpstreamChanged(r.username, r.oldUpstreamID)
+		}
+	}
+	return nil
+}
+
+// SwapUpstreamDelete removes a single upstream from the routing snapshot
+// without querying SQLite, reconciles ByDisplayName incrementally, marks
+// affected default mappings and domain rules Broken, and cancels old
+// CancelGroups outside both locks.
+func (c *Core) SwapUpstreamDelete(id string, onMappingBroken func(username, oldUpstreamID string)) error {
+	if id == "" {
+		return fmt.Errorf("routing: SwapUpstreamDelete requires a non-empty upstream id")
+	}
+
+	var cur *RoutingState
+	var nowBroken []brokenInfo
+
+	c.mappingChangeMu.Lock()
+	cur = c.Snapshot()
+	if cur == nil {
+		c.mappingChangeMu.Unlock()
+		return errors.New("routing: state not hydrated")
+	}
+
+	var oldName string
+	if oldUp, ok := cur.Upstreams[id]; ok {
+		oldName = oldUp.DisplayName
+	}
+
+	newUpstreams := make(map[string]*repo.ResolvedUpstream, len(cur.Upstreams))
+	for k, v := range cur.Upstreams {
+		if k == id {
+			continue
+		}
+		newUpstreams[k] = v
+	}
+
+	newByDisplayName := updateDisplayNameRoutes(cur.ByDisplayName, newUpstreams, oldName, "")
+
+	newUsers := make(map[string]*ResolvedUser, len(cur.Users))
+	for username, ru := range cur.Users {
+		matchesDefault := ru.UpstreamID == id
+		matchesRule := ruleSpecsReferenceUpstream(ru.RuleSpecs, id)
+		if !matchesDefault && !matchesRule {
+			newUsers[username] = ru
+			continue
+		}
+		nru := *ru
+		if matchesDefault {
+			nru.Upstream = nil
+			nru.UpstreamPwd = ""
+			nru.Broken = true
+			if !ru.Broken {
+				nru.CancelGroup = NewCancelGroup()
+				nowBroken = append(nowBroken, brokenInfo{username: username, oldUpstreamID: ru.UpstreamID})
+			}
+		}
+		if matchesRule {
+			nru.Rules = resolveRules(ru.RuleSpecs, newUpstreams)
+		}
+		newUsers[username] = &nru
+	}
+
+	c.Swap(&RoutingState{
+		Users:         newUsers,
+		Upstreams:     newUpstreams,
+		ByDisplayName: newByDisplayName,
+		UniversalPwd:  cur.UniversalPwd,
+		Version:       cur.Version + 1,
+		BuiltAt:       time.Now().UTC(),
+	})
+	c.mappingChangeMu.Unlock()
+
+	for _, b := range nowBroken {
+		if oldRU, ok := cur.Users[b.username]; ok && oldRU.CancelGroup != nil {
+			oldRU.CancelGroup.Cancel()
+		}
+		if onMappingBroken != nil {
+			onMappingBroken(b.username, b.oldUpstreamID)
 		}
 	}
 	return nil

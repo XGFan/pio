@@ -180,6 +180,28 @@ func GetUpstream(ctx context.Context, db *sql.DB, id string) (*model.UpstreamPro
 	return u, nil
 }
 
+// GetResolvedUpstream reads one upstream_proxies row by stable ID and decrypts
+// its password column when non-empty. Returns ErrNotFound if no row matches.
+func GetResolvedUpstream(ctx context.Context, db *sql.DB, masterKey []byte, id string) (*ResolvedUpstream, error) {
+	row := db.QueryRowContext(ctx, `SELECT `+upstreamSelectCols+` FROM upstream_proxies WHERE id = ?`, id)
+	u := &ResolvedUpstream{}
+	enc, err := scanUpstream(row, &u.UpstreamProxy)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(enc) > 0 {
+		pt, err := crypto.Decrypt(masterKey, enc, crypto.ColumnAAD(upstreamPasswordAAD))
+		if err != nil {
+			return nil, fmt.Errorf("decrypt upstream %s: %w", u.ID, err)
+		}
+		u.Password = string(pt)
+	}
+	return u, nil
+}
+
 // ListUpstreams returns every row, ordered so that:
 //   - default/manual rows come before webshare rows (source ASC, since
 //     'default' < 'manual' < 'webshare')
