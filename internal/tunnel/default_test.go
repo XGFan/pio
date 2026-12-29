@@ -40,7 +40,7 @@ func startEcho(t *testing.T) string {
 func TestDialUpstream_Default(t *testing.T) {
 	target := startEcho(t)
 
-	mgr := tunnel.New(nil) // Acquire isn't exercised; direct dial uses just the dialer.
+	mgr := tunnel.New(nil)           // Acquire isn't exercised; direct dial uses just the dialer.
 	mgr.SetAllowLoopbackDirect(true) // the echo target listens on 127.0.0.1
 	up := &model.UpstreamProxy{
 		ID:     repo.DefaultUpstreamID,

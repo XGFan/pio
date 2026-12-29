@@ -33,10 +33,11 @@ import (
 // HTTPProxy is the local-side HTTP forward proxy.
 //
 // Lifecycle:
-//   p := NewHTTPProxy(":0", mgr, reg, log)
-//   if err := p.Bind(); err != nil { ... }   // socket exists now
-//   addr := p.Addr()                          // safe to read after Bind
-//   go p.Serve(ctx)                           // accept loop until ctx cancel
+//
+//	p := NewHTTPProxy(":0", mgr, reg, log)
+//	if err := p.Bind(); err != nil { ... }   // socket exists now
+//	addr := p.Addr()                          // safe to read after Bind
+//	go p.Serve(ctx)                           // accept loop until ctx cancel
 //
 // reg may be nil; when non-nil, every accepted+authenticated connection
 // is Registered before Bridge starts and Deregistered after it returns,
@@ -113,11 +114,9 @@ func (p *HTTPProxy) Serve(ctx context.Context) error {
 			wg.Wait()
 			return fmt.Errorf("accept: %w", err)
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			p.handleConn(ctx, conn)
-		}()
+		})
 	}
 }
 

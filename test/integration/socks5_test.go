@@ -105,8 +105,8 @@ func newSocksScenario(t *testing.T) *socksScenario {
 // socks5 framing helpers --------------------------------------------------
 
 const (
-	socks5Ver       = 0x05
-	socks5MethodUP  = 0x02
+	socks5Ver        = 0x05
+	socks5MethodUP   = 0x02
 	socks5CmdConnect = 0x01
 	socks5CmdBind    = 0x02
 	socks5CmdUDP     = 0x03

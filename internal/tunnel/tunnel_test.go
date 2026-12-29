@@ -234,11 +234,9 @@ func tcpPair(t *testing.T) (client net.Conn, server net.Conn) {
 	var serverConn net.Conn
 	var serverErr error
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		serverConn, serverErr = ln.Accept()
-	}()
+	})
 
 	clientConn, err := net.Dial("tcp", ln.Addr().String())
 	if err != nil {

@@ -100,11 +100,9 @@ func (s *HTTPUpstream) accept() {
 			}
 			return
 		}
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
+		s.wg.Go(func() {
 			s.handle(conn)
-		}()
+		})
 	}
 }
 

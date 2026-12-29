@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	displayLabelMax = 12
+	displayLabelMax      = 12
 	displayLabelFallback = "key"
 )
 

@@ -37,10 +37,10 @@ const (
 	atypDomain byte = 0x03
 	atypIPv6   byte = 0x04
 
-	repSucceeded             byte = 0x00
-	repGeneralFailure        byte = 0x01
-	repCommandNotSupported   byte = 0x07
-	repAddrTypeNotSupported  byte = 0x08
+	repSucceeded            byte = 0x00
+	repGeneralFailure       byte = 0x01
+	repCommandNotSupported  byte = 0x07
+	repAddrTypeNotSupported byte = 0x08
 )
 
 // SOCKS5Proxy is the local-side SOCKS5 forward proxy. Like HTTPProxy, it
@@ -124,11 +124,9 @@ func (p *SOCKS5Proxy) Serve(ctx context.Context) error {
 			wg.Wait()
 			return fmt.Errorf("accept: %w", err)
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			p.handleConn(ctx, conn)
-		}()
+		})
 	}
 }
 

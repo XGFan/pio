@@ -39,7 +39,7 @@ type Deps struct {
 	DataDir   string
 	// SyncKey is called by POST /api/v1/keys/:id/sync. Provided as a
 	// function pointer so api doesn't import sync directly.
-	SyncKey      func(ctx context.Context, keyID int64) error
+	SyncKey func(ctx context.Context, keyID int64) error
 	// StartProxy/StopProxy/ProxyStatus expose the listener state machine to
 	// the REST layer. Wired in by cli/run.go so the api package doesn't
 	// depend on listener internals.
@@ -47,7 +47,7 @@ type Deps struct {
 	StopProxy   func() error
 	ProxyStatus func() (running bool, proxyAddr string)
 	// ShutdownFn is called by POST /api/v1/shutdown.
-	ShutdownFn   func()
+	ShutdownFn func()
 	// ReplaceUpstream replaces a single webshare upstream (by its IP), sourcing
 	// the new proxy from a country or ASN. On a non-dry-run it has already
 	// re-synced the key + rebuilt routing by the time it returns. Wired in
@@ -259,8 +259,8 @@ func (s *Server) deleteKey(w http.ResponseWriter, r *http.Request) {
 		var inUse *repo.ErrKeyInUse
 		if errors.As(err, &inUse) {
 			writeJSON(w, 409, map[string]any{
-				"error":              "key_in_use",
-				"referencing_users":  inUse.ReferencingUsers,
+				"error":             "key_in_use",
+				"referencing_users": inUse.ReferencingUsers,
 			})
 			return
 		}
@@ -308,8 +308,8 @@ type upstreamDTO struct {
 	DisplayName     string    `json:"display_name"`
 	CountryCode     string    `json:"country_code"`
 	CityName        string    `json:"city_name,omitempty"`
-	RecentlyFailing bool       `json:"recently_failing"`
-	LastSeenAt      time.Time  `json:"last_seen_at"`
+	RecentlyFailing bool      `json:"recently_failing"`
+	LastSeenAt      time.Time `json:"last_seen_at"`
 	// LastLatencyMS: omitted when never tested, -1 when the last probe failed,
 	// >=0 milliseconds otherwise. LastLatencyAt is the probe time.
 	LastLatencyMS *int       `json:"last_latency_ms,omitempty"`
@@ -491,7 +491,9 @@ func (s *Server) deleteManualProxy(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) patchUpstream(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
-	var in struct{ DisplayName string `json:"display_name"` }
+	var in struct {
+		DisplayName string `json:"display_name"`
+	}
 	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 		writeErr(w, 400, "invalid JSON")
 		return
@@ -758,7 +760,7 @@ func (s *Server) peekPassword(w http.ResponseWriter, r *http.Request) {
 // consistent surface — model.Settings has no JSON tags and would otherwise
 // emit PascalCase field names.
 type settingsDTO struct {
-	SyncIntervalMinutes int    `json:"sync_interval_minutes"`
+	SyncIntervalMinutes int `json:"sync_interval_minutes"`
 	// ProxyPort / ProxyBind configure the single unified proxy listener that
 	// serves both HTTP and SOCKS5 on one port.
 	ProxyPort    int    `json:"proxy_port"`

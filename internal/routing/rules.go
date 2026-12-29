@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"strings"
 	"time"
@@ -188,9 +189,7 @@ func (c *Core) SwapUserRules(ctx context.Context, username string, specs []model
 	newUser = &nu
 
 	newUsers := make(map[string]*ResolvedUser, len(cur.Users))
-	for u, ru := range cur.Users {
-		newUsers[u] = ru
-	}
+	maps.Copy(newUsers, cur.Users)
 	newUsers[username] = newUser
 	c.Swap(&RoutingState{
 		Users:         newUsers,

@@ -41,15 +41,15 @@ import (
 //
 // All resources are torn down via t.Cleanup so individual tests stay short.
 type scenario struct {
-	t          *testing.T
-	echo       *mockwebshare.EchoTarget
-	upstream   *mockwebshare.HTTPUpstream
-	db         *store.DBHandle
-	mk         []byte
-	core       *routing.Core
-	mgr        *tunnel.Manager
-	proxy      *listener.HTTPProxy
-	proxyAddr  string
+	t           *testing.T
+	echo        *mockwebshare.EchoTarget
+	upstream    *mockwebshare.HTTPUpstream
+	db          *store.DBHandle
+	mk          []byte
+	core        *routing.Core
+	mgr         *tunnel.Manager
+	proxy       *listener.HTTPProxy
+	proxyAddr   string
 	cancelProxy context.CancelFunc
 }
 
@@ -496,9 +496,7 @@ func newRawOrigin(t *testing.T, respond func(net.Conn)) *rawOrigin {
 		conns []net.Conn
 		wg    sync.WaitGroup
 	)
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
@@ -507,9 +505,7 @@ func newRawOrigin(t *testing.T, respond func(net.Conn)) *rawOrigin {
 			mu.Lock()
 			conns = append(conns, c)
 			mu.Unlock()
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
+			wg.Go(func() {
 				defer c.Close()
 				if _, err := http.ReadRequest(bufio.NewReader(c)); err != nil {
 					return
@@ -518,9 +514,9 @@ func newRawOrigin(t *testing.T, respond func(net.Conn)) *rawOrigin {
 				respond(c)
 				_, _ = io.Copy(io.Discard, c)
 				signal(o.closed)
-			}()
+			})
 		}
-	}()
+	})
 	t.Cleanup(func() {
 		_ = ln.Close()
 		mu.Lock()
