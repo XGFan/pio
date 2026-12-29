@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"sort"
 	"strconv"
@@ -58,7 +59,8 @@ func (s *Server) subscriptionHandler(w http.ResponseWriter, r *http.Request) {
 	// proxy password, so reuse the same per-IP deny-list the proxy listeners
 	// use (10 failures / 60s → 5-min ban). Banned IPs are refused before the
 	// compare.
-	if s.deps.DenyList != nil && s.deps.DenyList.IsDenied(r.RemoteAddr) {
+	clientIP := resolveClientIP(r, s.deps.TrustedProxies)
+	if s.deps.DenyList != nil && s.deps.DenyList.IsDenied(clientIP) {
 		writeErr(w, 403, "rate limited")
 		return
 	}
@@ -68,7 +70,7 @@ func (s *Server) subscriptionHandler(w http.ResponseWriter, r *http.Request) {
 	pw := r.URL.Query().Get("password")
 	if subtle.ConstantTimeCompare([]byte(pw), []byte(universal)) != 1 {
 		if s.deps.DenyList != nil {
-			s.deps.DenyList.RecordFailure(r.RemoteAddr)
+			s.deps.DenyList.RecordFailure(clientIP)
 		}
 		writeErr(w, 401, "invalid password")
 		return
@@ -159,4 +161,66 @@ func hostnameOnly(hostport string) string {
 		return h
 	}
 	return hostport
+}
+
+// resolveClientIP returns the client IP to key rate-limiting on. When trusted
+// is non-empty and the immediate TCP peer belongs to a trusted proxy prefix,
+// X-Forwarded-For is traversed right-to-left skipping trusted proxy hops and
+// returning the first untrusted valid IP. Otherwise it returns the direct peer
+// IP (or r.RemoteAddr if unparseable).
+func resolveClientIP(r *http.Request, trusted []netip.Prefix) string {
+	peer, ok := parsePeerAddr(r.RemoteAddr)
+	if !ok {
+		return r.RemoteAddr
+	}
+	if len(trusted) == 0 || !isTrustedProxy(peer, trusted) {
+		return peer.String()
+	}
+
+	headers := r.Header.Values("X-Forwarded-For")
+	for hi := len(headers) - 1; hi >= 0; hi-- {
+		parts := strings.Split(headers[hi], ",")
+		for i := len(parts) - 1; i >= 0; i-- {
+			tok := strings.TrimSpace(parts[i])
+			if tok == "" {
+				continue
+			}
+			addr, err := netip.ParseAddr(tok)
+			if err != nil {
+				// Stop on malformed entries so an unparseable hop never causes
+				// us to trust an attacker-controlled entry further left.
+				return peer.String()
+			}
+			addr = addr.Unmap()
+			if isTrustedProxy(addr, trusted) {
+				continue
+			}
+			return addr.String()
+		}
+	}
+	return peer.String()
+}
+
+func parsePeerAddr(remoteAddr string) (netip.Addr, bool) {
+	if ap, err := netip.ParseAddrPort(remoteAddr); err == nil {
+		return ap.Addr().Unmap(), true
+	}
+	if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		if addr, err := netip.ParseAddr(host); err == nil {
+			return addr.Unmap(), true
+		}
+	}
+	if addr, err := netip.ParseAddr(remoteAddr); err == nil {
+		return addr.Unmap(), true
+	}
+	return netip.Addr{}, false
+}
+
+func isTrustedProxy(addr netip.Addr, trusted []netip.Prefix) bool {
+	for _, p := range trusted {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
 }

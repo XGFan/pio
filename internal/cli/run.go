@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"os"
 	"os/signal"
 	"sort"
@@ -42,7 +43,16 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 	webPassword := fs.String("web-password", "", "password for the web admin panel; alternatively set $PIO_WEB_PASSWORD")
 	webAuthMode := fs.String("web-auth-mode", "", `web panel auth mode: "password" (default) or "forward-auth" (trust an upstream proxy identity header); alternatively set $PIO_WEB_AUTH_MODE`)
 	webAuthHeader := fs.String("web-auth-header", "", "in forward-auth mode, the request header carrying the authenticated identity (default Remote-Email); alternatively set $PIO_WEB_AUTH_HEADER")
+	trustedProxiesFlag := fs.String("trusted-proxies", "", "comma-separated IP addresses or CIDR ranges of trusted reverse proxies for /subscription rate limiting; alternatively set $PIO_TRUSTED_PROXIES")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if v := os.Getenv("PIO_TRUSTED_PROXIES"); v != "" {
+		*trustedProxiesFlag = v
+	}
+	trustedProxies, err := parseTrustedProxies(*trustedProxiesFlag)
+	if err != nil {
+		fmt.Fprintf(deps.Stderr, "PIO_TRUSTED_PROXIES: %v\n", err)
 		return 2
 	}
 	if *webBind != "" {
@@ -181,7 +191,7 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 
 	apiSrv := api.New(api.Deps{
 		DB: db, MasterKey: masterKey, Core: core, Registry: reg, Hub: hub,
-		DenyList: denyList, DataDir: dir,
+		DenyList: denyList, TrustedProxies: trustedProxies, DataDir: dir,
 		SyncKey: func(ctx context.Context, keyID int64) error {
 			err := syncSvc.SyncKey(ctx, keyID)
 			if err == nil {
@@ -554,6 +564,47 @@ func programAPIAddr(rawBind string, port int) (string, error) {
 		return "", fmt.Errorf("invalid host %q (want a host or IP, without port)", rawBind)
 	}
 	return net.JoinHostPort(host, strconv.Itoa(port)), nil
+}
+
+// parseTrustedProxies parses a comma-separated list of IP addresses or CIDR
+// ranges (IPv4 or IPv6) into normalized netip.Prefix entries. An empty or
+// whitespace-only input returns nil, nil so non-proxied deployments ignore
+// forwarded headers by default.
+func parseTrustedProxies(raw string) ([]netip.Prefix, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]netip.Prefix, 0, len(parts))
+	for _, p := range parts {
+		tok := strings.TrimSpace(p)
+		if tok == "" {
+			return nil, fmt.Errorf("empty entry in %q", raw)
+		}
+		if strings.Contains(tok, "/") {
+			pref, err := netip.ParsePrefix(tok)
+			if err != nil {
+				return nil, fmt.Errorf("invalid CIDR %q: %w", tok, err)
+			}
+			addr := pref.Addr().Unmap()
+			if pref.Addr().Is4In6() {
+				bits := pref.Bits() - 96
+				if bits < 0 {
+					bits = 0
+				}
+				pref = netip.PrefixFrom(addr, bits)
+			}
+			out = append(out, pref.Masked())
+		} else {
+			addr, err := netip.ParseAddr(tok)
+			if err != nil {
+				return nil, fmt.Errorf("invalid IP %q: %w", tok, err)
+			}
+			addr = addr.Unmap()
+			out = append(out, netip.PrefixFrom(addr, addr.BitLen()))
+		}
+	}
+	return out, nil
 }
 
 // parseAPIPort parses API_PORT, defaulting to programapi.DefaultPort (9091).

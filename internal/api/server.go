@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -36,7 +37,12 @@ type Deps struct {
 	Registry  *registry.ConnectionRegistry
 	Hub       *ws.Hub
 	DenyList  *auth.DenyList
-	DataDir   string
+	// TrustedProxies lists reverse-proxy IP prefixes whose X-Forwarded-For
+	// header is trusted when resolving the client IP for /subscription
+	// rate limiting. Empty by default so direct deployments ignore
+	// forwarded headers.
+	TrustedProxies []netip.Prefix
+	DataDir        string
 	// SyncKey is called by POST /api/v1/keys/:id/sync. Provided as a
 	// function pointer so api doesn't import sync directly.
 	SyncKey      func(ctx context.Context, keyID int64) error
