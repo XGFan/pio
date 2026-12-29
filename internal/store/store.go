@@ -30,7 +30,12 @@ var migrationsFS embed.FS
 // dsnPragmas are applied on every connection the sql.DB pool opens. Pragmas
 // in the DSN are scoped to the connection, so the pool can recycle freely
 // without losing FK enforcement or WAL mode.
-const dsnPragmas = "_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)"
+//
+// _txlock=immediate: a transaction that reads before it writes cannot upgrade
+// its lock once another writer got in between, and SQLite then returns "database
+// is locked" at once, ignoring busy_timeout. Taking the write lock at BEGIN
+// makes the second transaction wait instead.
+const dsnPragmas = "_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=busy_timeout(5000)&_txlock=immediate"
 
 // Open opens (or creates) the SQLite database at path, applies any
 // outstanding embedded migrations, and returns the *sql.DB. Calling Open

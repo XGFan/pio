@@ -191,3 +191,50 @@ func TestOpenRejectsEmptyPath(t *testing.T) {
 		t.Fatal("Open with empty path must error")
 	}
 }
+
+func TestOverlappingReadThenWriteTxWait(t *testing.T) {
+	ctx := t.Context()
+	db := openTmp(t)
+
+	readThenWrite := func(started chan<- struct{}, proceed <-chan struct{}) error {
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM audit_log`).Scan(&n); err != nil {
+			return err
+		}
+		close(started)
+		<-proceed
+		if _, err := tx.Exec(`UPDATE settings SET sync_interval_minutes = sync_interval_minutes + 1`); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}
+
+	firstRead, secondRead := make(chan struct{}), make(chan struct{})
+	release := make(chan struct{})
+	open := make(chan struct{})
+	close(open)
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- readThenWrite(firstRead, release) }()
+	<-firstRead
+	go func() { second <- readThenWrite(secondRead, open) }()
+	// Without the lock at BEGIN the second transaction reads and writes right
+	// away, so the first one can no longer upgrade.
+	select {
+	case <-secondRead:
+	case <-time.After(300 * time.Millisecond):
+	}
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+
+	if err := <-first; err != nil {
+		t.Errorf("first tx: %v", err)
+	}
+	if err := <-second; err != nil {
+		t.Errorf("second tx: %v", err)
+	}
+}
