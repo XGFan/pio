@@ -585,12 +585,12 @@ func (s *Server) getUserRules(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	all, err := repo.ListUserRules(r.Context(), s.deps.DB)
+	rules, err := repo.ListUserRulesByUsername(r.Context(), s.deps.DB, username)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	writeJSON(w, 200, map[string]any{"rules": ruleDTOs(all[username])})
+	writeJSON(w, 200, map[string]any{"rules": ruleDTOs(rules)})
 }
 
 // putUserRules replaces a user's domain rules and tears down only the live

@@ -428,6 +428,75 @@ func TestListUpstreamsPaginationAndNoSecrets(t *testing.T) {
 	if code, _ := decodeErr(t, rr); code != "invalid_request" {
 		t.Errorf("limit=101 code = %q", code)
 	}
+
+	// Tie-breaking on identical (source, country_code, display_name) across page boundaries.
+	ctx := context.Background()
+	now := time.Now().UTC()
+	if _, err := e.db.DB.ExecContext(ctx,
+		`INSERT INTO api_keys (id, label, encrypted_key, added_at) VALUES (1, 'k1', ?, ?)`,
+		[]byte("enc-key"), now,
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"ws-3", "ws-1", "ws-2"} {
+		if _, err := e.db.DB.ExecContext(ctx, `
+			INSERT INTO upstream_proxies
+				(id, source, source_api_key_id, manual_name, host, port, username,
+				 encrypted_password, protocol, display_name, country_code, city_name, last_seen_at)
+			VALUES (?, 'webshare', 1, '', '10.0.0.1', 8080, 'secret-upstream-user', ?, 'http', 'US-Dup', 'US', 'NYC', ?)`,
+			id, []byte("secret-upstream-pass"), now,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var tiedIDs []string
+	cursor = ""
+	for pageNum := 0; pageNum < 10; pageNum++ {
+		target := "/v1/upstreams?limit=2"
+		if cursor != "" {
+			target += "&cursor=" + cursor
+		}
+		rr := doReq(e.srv.Handler(), http.MethodGet, target, "", auth)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("tied page %d status = %d %s", pageNum, rr.Code, rr.Body.String())
+		}
+		var page apikit.Page[programapi.Upstream]
+		if err := json.Unmarshal(rr.Body.Bytes(), &page); err != nil {
+			t.Fatal(err)
+		}
+		for _, u := range page.Items {
+			if u.Source == repo.SourceWebshare {
+				tiedIDs = append(tiedIDs, u.ID)
+			}
+		}
+		if !page.HasMore {
+			break
+		}
+		cursor = *page.NextCursor
+	}
+	wantTied := []string{"ws-1", "ws-2", "ws-3"}
+	if strings.Join(tiedIDs, ",") != strings.Join(wantTied, ",") {
+		t.Fatalf("tied webshare order = %v, want %v", tiedIDs, wantTied)
+	}
+
+	// Cursor past the last row returns an empty items array with has_more=false.
+	pastCursor := apikit.EncodeCursor(struct {
+		Source      string `json:"source"`
+		CountryCode string `json:"country_code"`
+		DisplayName string `json:"display_name"`
+		ID          string `json:"id"`
+	}{Source: "webshare", CountryCode: "US", DisplayName: "US-Dup", ID: "ws-3"})
+	rr = doReq(e.srv.Handler(), http.MethodGet, "/v1/upstreams?limit=2&cursor="+pastCursor, "", auth)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("past-end cursor status = %d %s", rr.Code, rr.Body.String())
+	}
+	var emptyPage apikit.Page[programapi.Upstream]
+	if err := json.Unmarshal(rr.Body.Bytes(), &emptyPage); err != nil {
+		t.Fatal(err)
+	}
+	if emptyPage.Items == nil || len(emptyPage.Items) != 0 || emptyPage.HasMore || emptyPage.NextCursor != nil {
+		t.Fatalf("expected empty page past end, got %+v", emptyPage)
+	}
 }
 
 func TestListConnectionsPagination(t *testing.T) {
@@ -685,7 +754,17 @@ func TestUserRulesGetAndReplace(t *testing.T) {
 		t.Fatalf("connection teardown mismatch: rerouted=%v unaffected=%v udp=%v", rerouted.Load(), unaffected.Load(), udp.Load())
 	}
 
-	// GET reflects updated rules.
+	// GET reflects updated rules and isolates other users' rules.
+	if err := repo.InsertLocalUser(context.Background(), e.db.DB, "bob", "bob-pw", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.InsertLocalUser(context.Background(), e.db.DB, "charlie", "charlie-pw", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.db.DB.ExecContext(context.Background(),
+		`INSERT INTO user_rules (username, domain, upstream_proxy_id) VALUES ('bob', 'bob-only.org', ?)`, alpha); err != nil {
+		t.Fatal(err)
+	}
 	rr = doReq(e.srv.Handler(), http.MethodGet, "/v1/users/alice/rules", "", auth)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET = %d %s", rr.Code, rr.Body.String())
@@ -694,6 +773,17 @@ func TestUserRulesGetAndReplace(t *testing.T) {
 	_ = json.Unmarshal(rr.Body.Bytes(), &after)
 	if len(after.Items) != 1 || after.Items[0].Domain != "example.com" {
 		t.Fatalf("unexpected GET after PUT: %+v", after)
+	}
+	rr = doReq(e.srv.Handler(), http.MethodGet, "/v1/users/charlie/rules", "", auth)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET charlie = %d %s", rr.Code, rr.Body.String())
+	}
+	var charliePage apikit.Page[programapi.UserRule]
+	if err := json.Unmarshal(rr.Body.Bytes(), &charliePage); err != nil {
+		t.Fatal(err)
+	}
+	if charliePage.Items == nil || len(charliePage.Items) != 0 {
+		t.Fatalf("expected empty items array for charlie, got %+v", charliePage)
 	}
 
 	// Clear rules with empty array.

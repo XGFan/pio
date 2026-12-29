@@ -62,6 +62,11 @@ const upstreamSelectCols = `id, source, source_api_key_id, manual_name, host, po
 	recently_failing, recent_failure_count, recent_failure_since, last_seen_at,
 	last_latency_ms, last_latency_at, udp_supported, bind_supported`
 
+const upstreamSelectColsNoPassword = `id, source, source_api_key_id, manual_name, host, port, username,
+	protocol, display_name, country_code, city_name,
+	recently_failing, recent_failure_count, recent_failure_since, last_seen_at,
+	last_latency_ms, last_latency_at, udp_supported, bind_supported`
+
 // scanUpstream fills u from a row that selected upstreamSelectCols.
 func scanUpstream(row interface {
 	Scan(dest ...any) error
@@ -96,6 +101,42 @@ func scanUpstream(row interface {
 		u.LastLatencyAt = &t
 	}
 	return encPwd, nil
+}
+
+// scanUpstreamNoPassword fills u from a row that selected
+// upstreamSelectColsNoPassword, leaving u.EncryptedPassword nil.
+func scanUpstreamNoPassword(row interface {
+	Scan(dest ...any) error
+}, u *model.UpstreamProxy) error {
+	var srcKey sql.NullInt64
+	var since sql.NullTime
+	var latencyMS sql.NullInt64
+	var latencyAt sql.NullTime
+	if err := row.Scan(
+		&u.ID, &u.Source, &srcKey, &u.ManualName, &u.Host, &u.Port, &u.Username,
+		&u.Protocol, &u.DisplayName, &u.CountryCode, &u.CityName,
+		&u.RecentlyFailing, &u.RecentFailureCount, &since, &u.LastSeenAt,
+		&latencyMS, &latencyAt, &u.UDPSupported, &u.BindSupported,
+	); err != nil {
+		return err
+	}
+	if srcKey.Valid {
+		v := srcKey.Int64
+		u.SourceApiKeyID = &v
+	}
+	if since.Valid {
+		t := since.Time
+		u.RecentFailureSince = &t
+	}
+	if latencyMS.Valid {
+		v := int(latencyMS.Int64)
+		u.LastLatencyMS = &v
+	}
+	if latencyAt.Valid {
+		t := latencyAt.Time
+		u.LastLatencyAt = &t
+	}
+	return nil
 }
 
 // UpdateUpstreamLatency records the result of a latency probe: ms >= 0 for a
@@ -211,6 +252,69 @@ func ListUpstreams(ctx context.Context, db *sql.DB) ([]model.UpstreamProxy, erro
 		out = append(out, u)
 	}
 	return out, rows.Err()
+}
+
+// UpstreamCursor identifies the last returned upstream_proxies row in the
+// canonical (source, country_code, display_name, id) keyset order.
+type UpstreamCursor struct {
+	Source      string
+	CountryCode string
+	DisplayName string
+	ID          string
+}
+
+// ListUpstreamsPage returns up to limit upstream_proxies rows after the given
+// keyset cursor (or from the beginning when after is nil), ordered by
+// (source, country_code, display_name, id) ASC. It omits encrypted_password
+// from the query and requests limit+1 rows to report whether more rows exist.
+func ListUpstreamsPage(ctx context.Context, db *sql.DB, after *UpstreamCursor, limit int) ([]model.UpstreamProxy, bool, error) {
+	if limit <= 0 {
+		return nil, false, nil
+	}
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if after == nil {
+		rows, err = db.QueryContext(ctx,
+			`SELECT `+upstreamSelectColsNoPassword+`
+			   FROM upstream_proxies
+			  ORDER BY source ASC, country_code ASC, display_name ASC, id ASC
+			  LIMIT ?`,
+			limit+1,
+		)
+	} else {
+		rows, err = db.QueryContext(ctx,
+			`SELECT `+upstreamSelectColsNoPassword+`
+			   FROM upstream_proxies
+			  WHERE (source, country_code, display_name, id) > (?, ?, ?, ?)
+			  ORDER BY source ASC, country_code ASC, display_name ASC, id ASC
+			  LIMIT ?`,
+			after.Source, after.CountryCode, after.DisplayName, after.ID, limit+1,
+		)
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+
+	out := make([]model.UpstreamProxy, 0, limit)
+	hasMore := false
+	for rows.Next() {
+		if len(out) == limit {
+			hasMore = true
+			break
+		}
+		var u model.UpstreamProxy
+		if err := scanUpstreamNoPassword(rows, &u); err != nil {
+			return nil, false, err
+		}
+		out = append(out, u)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	return out, hasMore, nil
 }
 
 // ListManualProxies returns just the source='manual' rows, ordered by

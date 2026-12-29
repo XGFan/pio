@@ -167,6 +167,32 @@ func ListUserRules(ctx context.Context, db *sql.DB) (map[string][]model.UserRule
 	return out, rows.Err()
 }
 
+// ListUserRulesByUsername returns a single user's domain rules sorted by domain.
+func ListUserRulesByUsername(ctx context.Context, db *sql.DB, username string) ([]model.UserRule, error) {
+	rows, err := db.QueryContext(ctx,
+		`SELECT username, domain, upstream_proxy_id FROM user_rules WHERE username = ? ORDER BY domain`,
+		username,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []model.UserRule
+	for rows.Next() {
+		var r model.UserRule
+		var upstream sql.NullString
+		if err := rows.Scan(&r.Username, &r.Domain, &upstream); err != nil {
+			return nil, err
+		}
+		if upstream.Valid {
+			s := upstream.String
+			r.UpstreamProxyID = &s
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
 // ReplaceUserRules swaps username's whole rule set for rules. Run it inside
 // the caller's transaction so the set changes atomically.
 func ReplaceUserRules(ctx context.Context, db ExecCtx, username string, rules []model.UserRule) error {

@@ -99,6 +99,42 @@ func TestRules_GetEmptyIsArray(t *testing.T) {
 	}
 }
 
+func TestRules_MultiUserIsolation(t *testing.T) {
+	e := newRulesEnv(t)
+	// Create bob and charlie via the API so routing core stays in sync.
+	for _, u := range []string{"bob", "charlie"} {
+		if rr := e.do("POST", "/api/v1/users", `{"username":"`+u+`","password":"pw"}`); rr.Code != 201 {
+			t.Fatalf("create %s = %d %s", u, rr.Code, rr.Body.String())
+		}
+	}
+	if rr := e.do("PUT", "/api/v1/users/alice/rules",
+		`{"rules":[{"domain":"z.com","upstream_proxy_id":"`+e.up["B"]+`"},{"domain":"a.com","upstream_proxy_id":"`+e.up["A"]+`"}]}`); rr.Code != 200 {
+		t.Fatalf("PUT alice = %d %s", rr.Code, rr.Body.String())
+	}
+	if rr := e.do("PUT", "/api/v1/users/bob/rules",
+		`{"rules":[{"domain":"bob.org","upstream_proxy_id":"`+e.up["B"]+`"}]}`); rr.Code != 200 {
+		t.Fatalf("PUT bob = %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr := e.do("GET", "/api/v1/users/alice/rules", "")
+	var out struct {
+		Rules []struct {
+			Domain string `json:"domain"`
+		} `json:"rules"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if rr.Code != 200 || len(out.Rules) != 2 || out.Rules[0].Domain != "a.com" || out.Rules[1].Domain != "z.com" {
+		t.Fatalf("GET alice = %d %s", rr.Code, rr.Body.String())
+	}
+
+	rr = e.do("GET", "/api/v1/users/charlie/rules", "")
+	if rr.Code != 200 || strings.TrimSpace(rr.Body.String()) != `{"rules":[]}` {
+		t.Fatalf("GET charlie = %d %s", rr.Code, rr.Body.String())
+	}
+}
+
 func TestRules_PutValidation(t *testing.T) {
 	e := newRulesEnv(t)
 	b := e.up["B"]

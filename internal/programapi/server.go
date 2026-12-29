@@ -374,19 +374,6 @@ type upstreamCursor struct {
 	ID          string `json:"id"`
 }
 
-func compareUpstreamKey(a, b upstreamCursor) int {
-	if c := cmp.Compare(a.Source, b.Source); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(a.CountryCode, b.CountryCode); c != 0 {
-		return c
-	}
-	if c := cmp.Compare(a.DisplayName, b.DisplayName); c != 0 {
-		return c
-	}
-	return cmp.Compare(a.ID, b.ID)
-}
-
 func toUpstream(u model.UpstreamProxy) Upstream {
 	var latencyAt *time.Time
 	if u.LastLatencyAt != nil {
@@ -413,7 +400,7 @@ func toUpstream(u model.UpstreamProxy) Upstream {
 }
 
 func (s *Server) listUpstreams(ctx context.Context, in *listUpstreamsInput) (*listUpstreamsOutput, error) {
-	var after *upstreamCursor
+	var after *repo.UpstreamCursor
 	if in.Cursor != "" {
 		var cur upstreamCursor
 		if err := apikit.DecodeCursor(in.Cursor, &cur); err != nil {
@@ -422,39 +409,28 @@ func (s *Server) listUpstreams(ctx context.Context, in *listUpstreamsInput) (*li
 		if cur.ID == "" {
 			return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", "Invalid cursor")
 		}
-		after = &cur
+		after = &repo.UpstreamCursor{
+			Source:      cur.Source,
+			CountryCode: cur.CountryCode,
+			DisplayName: cur.DisplayName,
+			ID:          cur.ID,
+		}
 	}
 	if s.deps.DB == nil {
 		return nil, apikit.Err(http.StatusInternalServerError, "internal", "Database is not configured")
 	}
-	rows, err := repo.ListUpstreams(ctx, s.deps.DB)
+	rows, hasMore, err := repo.ListUpstreamsPage(ctx, s.deps.DB, after, in.Limit)
 	if err != nil {
 		return nil, apikit.Err(http.StatusInternalServerError, "internal", "Failed to list upstreams")
 	}
 
-	slices.SortFunc(rows, func(a, b model.UpstreamProxy) int {
-		return compareUpstreamKey(
-			upstreamCursor{a.Source, a.CountryCode, a.DisplayName, a.ID},
-			upstreamCursor{b.Source, b.CountryCode, b.DisplayName, b.ID},
-		)
-	})
-
-	items := make([]Upstream, 0, in.Limit)
-	hasMore := false
+	items := make([]Upstream, 0, len(rows))
 	for _, row := range rows {
-		key := upstreamCursor{row.Source, row.CountryCode, row.DisplayName, row.ID}
-		if after != nil && compareUpstreamKey(key, *after) <= 0 {
-			continue
-		}
-		if len(items) == in.Limit {
-			hasMore = true
-			break
-		}
 		items = append(items, toUpstream(row))
 	}
 
 	var nextCursor *string
-	if hasMore {
+	if hasMore && len(items) > 0 {
 		last := items[len(items)-1]
 		encoded := apikit.EncodeCursor(upstreamCursor{
 			Source:      last.Source,
@@ -609,13 +585,13 @@ func (s *Server) listUserRules(ctx context.Context, in *userRulesPathInput) (*li
 		}
 		return nil, apikit.Err(http.StatusInternalServerError, "internal", "Failed to load user")
 	}
-	all, err := repo.ListUserRules(ctx, s.deps.DB)
+	rules, err := repo.ListUserRulesByUsername(ctx, s.deps.DB, in.Username)
 	if err != nil {
 		return nil, apikit.Err(http.StatusInternalServerError, "internal", "Failed to list user rules")
 	}
 	return &listUserRulesOutput{
 		Body: apikit.Page[UserRule]{
-			Items:      toUserRules(all[in.Username]),
+			Items:      toUserRules(rules),
 			NextCursor: nil,
 			HasMore:    false,
 		},
