@@ -10,13 +10,14 @@ package webshare
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"time"
 )
@@ -162,7 +163,7 @@ type Config struct {
 // available_asns is {"3356":["Level3",1510], ...}; the value is a 2-tuple of
 // (name, available-count) decoded loosely so a schema tweak can't panic.
 type rawConfig struct {
-	AvailableCountries map[string]int             `json:"available_countries"`
+	AvailableCountries map[string]int               `json:"available_countries"`
 	AvailableASNs      map[string][]json.RawMessage `json:"available_asns"`
 }
 
@@ -185,8 +186,8 @@ func (c *Client) GetConfig(ctx context.Context) (*Config, error) {
 		_ = json.Unmarshal(tuple[1], &avail)
 		cfg.AvailableASNs = append(cfg.AvailableASNs, ASN{Number: n, Name: name, Available: avail})
 	}
-	sort.Slice(cfg.AvailableASNs, func(i, j int) bool {
-		return cfg.AvailableASNs[i].Name < cfg.AvailableASNs[j].Name
+	slices.SortFunc(cfg.AvailableASNs, func(a, b ASN) int {
+		return cmp.Compare(a.Name, b.Name)
 	})
 	return cfg, nil
 }

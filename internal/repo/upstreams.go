@@ -185,7 +185,7 @@ func GetUpstream(ctx context.Context, db *sql.DB, id string) (*model.UpstreamPro
 //     'default' < 'manual' < 'webshare')
 //   - within each source bucket, rows order by country_code then display_name
 //
-// Manual rows are inserted with country_code='' so in practice they all
+// Manual rows are inserted with an empty country_code, so in practice they all
 // land in a single block at the top of the response — that's the UI
 // behavior we want (user-curated entries above the noisy webshare list).
 //

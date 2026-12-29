@@ -100,7 +100,7 @@ func TestSessionStore_GCOnIssue(t *testing.T) {
 func TestSessionStore_TokensAreUnique(t *testing.T) {
 	s := NewSessionStore(1 * time.Hour)
 	seen := map[string]struct{}{}
-	for i := 0; i < 1000; i++ {
+	for i := range 1000 {
 		tok, _ := s.Issue()
 		if _, dup := seen[tok]; dup {
 			t.Fatalf("duplicate token issued at i=%d: %q", i, tok)

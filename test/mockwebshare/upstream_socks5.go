@@ -72,9 +72,7 @@ func (s *SOCKS5Upstream) accept() {
 		}
 		s.conns[conn] = struct{}{}
 		s.mu.Unlock()
-		s.wg.Add(1)
-		go func() {
-			defer s.wg.Done()
+		s.wg.Go(func() {
 			defer func() {
 				s.mu.Lock()
 				delete(s.conns, conn)
@@ -82,7 +80,7 @@ func (s *SOCKS5Upstream) accept() {
 				_ = conn.Close()
 			}()
 			s.handle(conn)
-		}()
+		})
 	}
 }
 

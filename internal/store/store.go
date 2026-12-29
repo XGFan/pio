@@ -18,7 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	_ "modernc.org/sqlite" // registers "sqlite" driver
@@ -104,7 +104,7 @@ func applyMigrations(ctx context.Context, db *sql.DB) error {
 		}
 		names = append(names, e.Name())
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 
 	applied := make(map[string]bool)
 	rows, err := db.QueryContext(ctx, `SELECT version FROM schema_migrations`)

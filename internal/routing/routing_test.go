@@ -167,9 +167,7 @@ func TestSnapshotIsRaceFree(t *testing.T) {
 	var wg sync.WaitGroup
 	stop := make(chan struct{})
 	for range 64 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for {
 				select {
 				case <-stop:
@@ -178,12 +176,10 @@ func TestSnapshotIsRaceFree(t *testing.T) {
 					_ = core.Snapshot()
 				}
 			}
-		}()
+		})
 	}
 	for range 16 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for range 100 {
 				select {
 				case <-stop:
@@ -192,7 +188,7 @@ func TestSnapshotIsRaceFree(t *testing.T) {
 					core.Swap(&routing.RoutingState{Users: map[string]*routing.ResolvedUser{}})
 				}
 			}
-		}()
+		})
 	}
 	// Let them grind for a bit then stop.
 	stopAfter(t, stop, 50)

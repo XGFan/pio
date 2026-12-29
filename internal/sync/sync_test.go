@@ -12,7 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 	stdsync "sync"
 	"sync/atomic"
@@ -322,7 +322,7 @@ func TestDisplayNameSequence(t *testing.T) {
 		names[r.countryCode] = append(names[r.countryCode], r.displayName)
 	}
 	for _, ns := range names {
-		sort.Strings(ns)
+		slices.Sort(ns)
 	}
 
 	// Label "US Premium" sanitizes to "USPremium".
@@ -1021,7 +1021,7 @@ func contentHashIgnoringTimes(t *testing.T, db *sql.DB, keyID int64, masterKey [
 			r.id, r.displayName, r.countryCode, r.host, r.port, r.username, pw,
 		))
 	}
-	sort.Strings(parts)
+	slices.Sort(parts)
 	return strings.Join(parts, "\n")
 }
 
@@ -1031,8 +1031,8 @@ func equalSorted(a, b []string) bool {
 	}
 	x := append([]string(nil), a...)
 	y := append([]string(nil), b...)
-	sort.Strings(x)
-	sort.Strings(y)
+	slices.Sort(x)
+	slices.Sort(y)
 	for i := range x {
 		if x[i] != y[i] {
 			return false

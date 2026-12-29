@@ -3,7 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
-	"sort"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -44,7 +44,7 @@ func applyMigrationsBelow(t *testing.T, db *sql.DB, stop string) {
 			names = append(names, e.Name())
 		}
 	}
-	sort.Strings(names)
+	slices.Sort(names)
 	for _, n := range names {
 		applyMigrationFile(t, db, n)
 	}

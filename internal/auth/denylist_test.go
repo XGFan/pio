@@ -10,7 +10,7 @@ func TestDenyListBansAfterThreshold(t *testing.T) {
 	clock := func() time.Time { return now }
 	d := New(clock)
 
-	for i := 0; i < threshold-1; i++ {
+	for i := range threshold - 1 {
 		if d.RecordFailure("10.0.0.5:12345") {
 			t.Fatalf("banned too early after %d failures", i+1)
 		}
@@ -36,7 +36,7 @@ func TestDenyListExpiresBan(t *testing.T) {
 	nowVar := t0
 	d := New(func() time.Time { return nowVar })
 
-	for i := 0; i < threshold; i++ {
+	for range threshold {
 		d.RecordFailure("10.0.0.7:1000")
 	}
 	if !d.IsDenied("10.0.0.7:1") {
@@ -56,11 +56,11 @@ func TestDenyListWindowRollsForward(t *testing.T) {
 
 	// 9 failures, then a 70-second gap, then 9 more — none should trip
 	// because the window slides.
-	for i := 0; i < threshold-1; i++ {
+	for range threshold - 1 {
 		d.RecordFailure("10.0.0.8:1")
 	}
 	nowVar = t0.Add(window + 10*time.Second)
-	for i := 0; i < threshold-1; i++ {
+	for i := range threshold - 1 {
 		if d.RecordFailure("10.0.0.8:1") {
 			t.Fatalf("banned despite rolling window (i=%d)", i)
 		}
@@ -72,7 +72,7 @@ func TestDenyListWindowRollsForward(t *testing.T) {
 
 func TestDenyListClearAndBanned(t *testing.T) {
 	d := New(nil)
-	for i := 0; i < threshold; i++ {
+	for range threshold {
 		d.RecordFailure("10.0.0.9:1")
 	}
 	if len(d.Banned()) != 1 {

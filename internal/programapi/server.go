@@ -544,9 +544,7 @@ func (s *Server) createLatencyTest(_ context.Context, _ *struct{}) (*apikit.Acce
 	}
 	id := s.jobs.create()
 	testFn := s.deps.TestAllLatency
-	s.jobWg.Add(1)
-	go func() {
-		defer s.jobWg.Done()
+	s.jobWg.Go(func() {
 		s.jobs.markRunning(id)
 		ctx, cancel := context.WithTimeout(s.jobCtx, jobMaxRuntime)
 		defer cancel()
@@ -556,7 +554,7 @@ func (s *Server) createLatencyTest(_ context.Context, _ *struct{}) (*apikit.Acce
 			return
 		}
 		s.jobs.markSucceeded(id, results)
-	}()
+	})
 	return apikit.NewAccepted(id, apikit.JobQueued, "/v1/latency-tests/"+id, jobRetryAfter), nil
 }
 

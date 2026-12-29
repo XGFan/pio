@@ -191,8 +191,7 @@ func TestRelay_ConcurrentDeclarationsLeaveOneOwner(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	for _, a := range assocs {
-		wg.Add(1)
-		go func() { defer wg.Done(); p.bindDeclared(a) }()
+		wg.Go(func() { p.bindDeclared(a) })
 	}
 	wg.Wait()
 

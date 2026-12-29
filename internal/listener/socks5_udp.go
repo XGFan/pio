@@ -220,8 +220,7 @@ func (h *udpHub) acquire(ip net.IP, zone string, ports []int, log *slog.Logger) 
 		}
 		s := &relaySock{pc: pc, port: pc.LocalAddr().(*net.UDPAddr).Port}
 		p.addSock(s)
-		p.wg.Add(1)
-		go func() { defer p.wg.Done(); s.serve() }()
+		p.wg.Go(func() { s.serve() })
 	}
 	if len(p.socks) == 0 {
 		return nil, fmt.Errorf("no UDP relay port could be bound on %s: %w", key, lastErr)
