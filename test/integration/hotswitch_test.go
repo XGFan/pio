@@ -27,16 +27,16 @@ import (
 // hotSwitchScenario adds two upstreams U1 and U2, maps alice → U1
 // initially, and exposes the routing core so the test can swap to U2.
 type hotSwitchScenario struct {
-	echo       *mockwebshare.EchoTarget
-	upstream1  *mockwebshare.HTTPUpstream
-	upstream2  *mockwebshare.HTTPUpstream
+	echo        *mockwebshare.EchoTarget
+	upstream1   *mockwebshare.HTTPUpstream
+	upstream2   *mockwebshare.HTTPUpstream
 	upstream1ID string
 	upstream2ID string
-	core       *routing.Core
-	mgr        *tunnel.Manager
-	reg        *registry.ConnectionRegistry
-	proxy      *listener.HTTPProxy
-	proxyAddr  string
+	core        *routing.Core
+	mgr         *tunnel.Manager
+	reg         *registry.ConnectionRegistry
+	proxy       *listener.HTTPProxy
+	proxyAddr   string
 }
 
 func newHotSwitchScenario(t *testing.T) *hotSwitchScenario {

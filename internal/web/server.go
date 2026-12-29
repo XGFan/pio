@@ -61,7 +61,7 @@ type Options struct {
 	// as unauthenticated even if it carries the identity header: that is what
 	// a DNS-rebound page reaching the panel through a proxy would send.
 	TrustedHosts []string
-	APIHandler http.Handler
+	APIHandler   http.Handler
 	// SubscriptionHandler, when non-nil, is mounted at GET /subscription
 	// OUTSIDE the auth middleware — it authenticates via its own ?password=
 	// query parameter only, so proxy clients can fetch it without a session.

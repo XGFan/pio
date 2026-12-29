@@ -16,9 +16,9 @@ import (
 
 // Event is one broadcast payload.
 type Event struct {
-	Type string                 `json:"type"`
-	Data map[string]any         `json:"data,omitempty"`
-	At   time.Time              `json:"at"`
+	Type string         `json:"type"`
+	Data map[string]any `json:"data,omitempty"`
+	At   time.Time      `json:"at"`
 }
 
 // Hub fan-outs events to all currently-connected WebSocket clients.

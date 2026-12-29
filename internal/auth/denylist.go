@@ -19,9 +19,9 @@ const (
 // DenyList is safe for concurrent use. Methods accept either net.IP or a
 // "ip:port" string (which is what conn.RemoteAddr().String() returns).
 type DenyList struct {
-	now     func() time.Time
-	mu      sync.Mutex
-	fails   map[string][]time.Time // IP → recent failure timestamps within window
+	now      func() time.Time
+	mu       sync.Mutex
+	fails    map[string][]time.Time // IP → recent failure timestamps within window
 	bannedAt map[string]time.Time   // IP → ban start; ban expires at +banFor
 }
 
@@ -31,8 +31,8 @@ func New(clock func() time.Time) *DenyList {
 		clock = time.Now
 	}
 	return &DenyList{
-		now:     clock,
-		fails:   map[string][]time.Time{},
+		now:      clock,
+		fails:    map[string][]time.Time{},
 		bannedAt: map[string]time.Time{},
 	}
 }

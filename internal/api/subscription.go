@@ -5,7 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -97,7 +97,7 @@ func (s *Server) subscriptionHandler(w http.ResponseWriter, r *http.Request) {
 			names = append(names, name)
 		}
 	}
-	sort.Strings(names) // deterministic output
+	slices.Sort(names) // deterministic output
 
 	var b strings.Builder
 	for _, name := range names {

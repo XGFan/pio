@@ -46,11 +46,9 @@ func (e *EchoTarget) accept() {
 			}
 			return
 		}
-		e.wg.Add(1)
-		go func() {
-			defer e.wg.Done()
+		e.wg.Go(func() {
 			defer conn.Close()
 			_, _ = io.Copy(conn, conn)
-		}()
+		})
 	}
 }

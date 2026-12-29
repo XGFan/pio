@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"net"
 	"strconv"
 	"testing"
@@ -56,8 +55,7 @@ func TestListenerSet_BoundLifecycle(t *testing.T) {
 		mgr: mgr, reg: registry.New(), denyList: auth.New(nil),
 		bound: []boundListener{{Addr: boundAddr, Username: "u"}},
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 
 	if err := l.Start(ctx, "127.0.0.1", mainPort); err != nil {
 		t.Fatalf("Start: %v", err)
