@@ -2,7 +2,10 @@
  * Tokens are loaded before this file via styles/joy/tokens.css. */
 
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+html {
+  -webkit-text-size-adjust: 100%;
+  scroll-padding-top: calc(var(--joy-header) + var(--joy-space-4));
+}
 
 body {
   margin: 0;

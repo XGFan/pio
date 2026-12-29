@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -48,17 +49,13 @@ func newEchoProxy(t *testing.T) *echoProxy {
 		t.Fatal(err)
 	}
 	p := &echoProxy{ln: ln}
-	p.wg.Add(1)
-	go func() {
-		defer p.wg.Done()
+	p.wg.Go(func() {
 		for {
 			c, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			p.wg.Add(1)
-			go func() {
-				defer p.wg.Done()
+			p.wg.Go(func() {
 				defer c.Close()
 				req, err := http.ReadRequest(bufio.NewReader(c))
 				if err != nil || req.Method != http.MethodConnect {
@@ -71,9 +68,9 @@ func newEchoProxy(t *testing.T) *echoProxy {
 					return
 				}
 				_, _ = io.Copy(c, c)
-			}()
+			})
 		}
-	}()
+	})
 	t.Cleanup(func() { _ = ln.Close(); p.wg.Wait() })
 	return p
 }
@@ -87,12 +84,7 @@ func (p *echoProxy) saw() []string {
 }
 
 func contains(xs []string, x string) bool {
-	for _, v := range xs {
-		if v == x {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(xs, x)
 }
 
 const (
@@ -487,7 +479,7 @@ func TestBound_ServesAsBoundUser(t *testing.T) {
 // the whole browser offline.
 func TestBound_IgnoresMainPortBan(t *testing.T) {
 	s := newRulesScenario(t)
-	for i := 0; i < 20; i++ {
+	for range 20 {
 		s.deny.RecordFailure("127.0.0.1:1")
 	}
 	if !s.deny.IsDenied("127.0.0.1:2") {

@@ -86,7 +86,7 @@ func TestSubscription_BruteForceBanned(t *testing.T) {
 	h := buildSubServer(t, true, "masterpw")
 	const ip = "203.0.113.7:5555"
 
-	for i := 0; i < 10; i++ {
+	for i := range 10 {
 		rr := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/subscription?password=wrong", nil)
 		req.RemoteAddr = ip

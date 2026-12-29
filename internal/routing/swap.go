@@ -12,15 +12,15 @@ import (
 
 // SwapUserMapping is the v4.1 §4.1 hot-switch primitive. Workflow:
 //
-//	1. mappingChangeMu.Lock()
-//	2. RLock snapshot of current *RoutingState
-//	3. Build new *RoutingState (pure; affected users get fresh
-//	   *ResolvedUser + *CancelGroup; unaffected share pointers)
-//	4. BEGIN IMMEDIATE: UPDATE local_users + INSERT audit + COMMIT
-//	   (durability fence; on failure: release lock, return error, no swap)
-//	5. routingMu.Lock() + pointer-swap + Unlock (microsecond hold)
-//	6. Outside both locks: cancel OLD user's CancelGroup
-//	7. mappingChangeMu.Unlock()
+//  1. mappingChangeMu.Lock()
+//  2. RLock snapshot of current *RoutingState
+//  3. Build new *RoutingState (pure; affected users get fresh
+//     *ResolvedUser + *CancelGroup; unaffected share pointers)
+//  4. BEGIN IMMEDIATE: UPDATE local_users + INSERT audit + COMMIT
+//     (durability fence; on failure: release lock, return error, no swap)
+//  5. routingMu.Lock() + pointer-swap + Unlock (microsecond hold)
+//  6. Outside both locks: cancel OLD user's CancelGroup
+//  7. mappingChangeMu.Unlock()
 //
 // onCancel is invoked AFTER step 5 with the old ResolvedUser; this is
 // the seam where listeners' ConnectionRegistry.CloseByUserUpstream gets

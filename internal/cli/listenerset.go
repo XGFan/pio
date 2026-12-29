@@ -60,7 +60,7 @@ func parseBoundListeners(s string) ([]boundListener, error) {
 	}
 	var out []boundListener
 	seen := map[string]bool{}
-	for _, entry := range strings.Split(s, ",") {
+	for entry := range strings.SplitSeq(s, ",") {
 		addr, user, ok := strings.Cut(strings.TrimSpace(entry), "=")
 		addr, user = strings.TrimSpace(addr), strings.TrimSpace(user)
 		if !ok || user == "" {
@@ -167,11 +167,9 @@ func (l *listenerSet) spawnServeLocked(ctx context.Context) {
 	l.done = done
 	var wg sync.WaitGroup
 	for _, p := range append([]*listener.UnifiedProxy{l.proxy}, l.extra...) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			_ = p.Serve(ctx)
-		}()
+		})
 	}
 	go func() {
 		wg.Wait()

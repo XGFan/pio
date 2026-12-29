@@ -306,6 +306,23 @@ func TestDocumentLanguageAndEnglishLabels(t *testing.T) {
 	}
 }
 
+func TestStickyHeaderScrollPadding(t *testing.T) {
+	srv := newTestServer(t, "secret")
+	h := srv.handler()
+
+	req := httptest.NewRequest("GET", "/assets/style.css", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/assets/style.css: expected 200, got %d", rec.Code)
+	}
+	css := rec.Body.String()
+	want := "scroll-padding-top: calc(var(--joy-header) + var(--joy-space-4));"
+	if !strings.Contains(css, want) {
+		t.Errorf("/assets/style.css missing %q for sticky .topbar focus clearance", want)
+	}
+}
+
 func TestNew_ValidatesOptions(t *testing.T) {
 	cases := []struct {
 		name string

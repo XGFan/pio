@@ -368,7 +368,7 @@ func TestListUpstreamsPaginationAndNoSecrets(t *testing.T) {
 
 	var all []programapi.Upstream
 	cursor := ""
-	for pageNum := 0; pageNum < 5; pageNum++ {
+	for pageNum := range 5 {
 		target := "/v1/upstreams?limit=2"
 		if cursor != "" {
 			target += "&cursor=" + cursor
@@ -435,7 +435,7 @@ func TestListConnectionsPagination(t *testing.T) {
 	auth := "Bearer " + testClientKey
 
 	t0 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.FixedZone("UTC+8", 8*3600))
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		c := &registry.ActiveConnection{
 			Username:   "alice",
 			UpstreamID: e.upIDs["alpha"],

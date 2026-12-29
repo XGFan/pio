@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -9,7 +10,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -182,11 +183,11 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 	apiSrv := api.New(api.Deps{
 		DB: db, MasterKey: masterKey, Core: core, Registry: reg, Hub: hub,
 		DenyList: denyList, DataDir: dir,
-		SyncKey: syncSvc.SyncKey,
-		StartProxy:           nil, // wired below
-		StopProxy:            nil, // wired below
-		ProxyStatus:          nil, // wired below
-		ShutdownFn:           nil, // wired below once shutdownCh is in scope
+		SyncKey:     syncSvc.SyncKey,
+		StartProxy:  nil, // wired below
+		StopProxy:   nil, // wired below
+		ProxyStatus: nil, // wired below
+		ShutdownFn:  nil, // wired below once shutdownCh is in scope
 	})
 
 	port, err := apiSrv.Bind("127.0.0.1:0")
@@ -262,7 +263,7 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 		// its connections).
 		if !in.DryRun {
 			var lastSyncErr error
-			for attempt := 0; attempt < 6; attempt++ {
+			for attempt := range 6 {
 				if attempt > 0 {
 					time.Sleep(time.Second)
 				}
@@ -329,7 +330,7 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 		for cc, n := range cfg.AvailableCountries {
 			out.Countries = append(out.Countries, api.ReplaceOptionCountry{Code: cc, Available: n})
 		}
-		sort.Slice(out.Countries, func(i, j int) bool { return out.Countries[i].Code < out.Countries[j].Code })
+		slices.SortFunc(out.Countries, func(a, b api.ReplaceOptionCountry) int { return cmp.Compare(a.Code, b.Code) })
 		for _, a := range cfg.AvailableASNs {
 			out.ASNs = append(out.ASNs, api.ReplaceOptionASN{Number: a.Number, Name: a.Name, Available: a.Available})
 		}
@@ -344,8 +345,7 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 	}()
 
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() { defer wg.Done(); _ = apiSrv.Serve(runCtx) }()
+	wg.Go(func() { _ = apiSrv.Serve(runCtx) })
 
 	// Optional LAN web admin panel. Lives on its own listener with cookie
 	// auth in front of the same /api/v1/* handler set the Mac app uses on
@@ -353,13 +353,13 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 	// listener and a partial bring-up would be confusing.
 	if *webBind != "" {
 		webSrv, err := web.New(web.Options{
-			Bind:                *webBind,
-			AuthMode:            *webAuthMode,
-			Password:            *webPassword,
-			TrustedHeader:       *webAuthHeader,
+			Bind:          *webBind,
+			AuthMode:      *webAuthMode,
+			Password:      *webPassword,
+			TrustedHeader: *webAuthHeader,
 			// Forward-auth trust only for the proxy-served hostname(s), so a
 			// DNS-rebound page reaching 9090 through a proxy can't forge it.
-			TrustedHosts: splitList(os.Getenv("PIO_WEB_TRUSTED_HOSTS")),
+			TrustedHosts:        splitList(os.Getenv("PIO_WEB_TRUSTED_HOSTS")),
 			APIHandler:          apiSrv.Handler(),
 			SubscriptionHandler: apiSrv.SubscriptionHandler(),
 		})
@@ -390,8 +390,7 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 			}
 		}
 		fmt.Fprintf(deps.Stdout, "piod web: http://%s (port=%d)\n", *webBind, webPort)
-		wg.Add(1)
-		go func() { defer wg.Done(); _ = webSrv.Serve(runCtx) }()
+		wg.Go(func() { _ = webSrv.Serve(runCtx) })
 	}
 
 	// Program API surface (/v1/* and /openapi.json) on its own listener.
@@ -415,8 +414,7 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 		return 1
 	}
 	fmt.Fprintf(deps.Stdout, "piod program api: http://%s\n", progAddr)
-	wg.Add(1)
-	go func() { defer wg.Done(); _ = progSrv.Serve(runCtx) }()
+	wg.Go(func() { _ = progSrv.Serve(runCtx) })
 
 	// Periodic sync goroutine: scans api_keys, kicks syncSvc on each
 	// active key at the configured cadence.
@@ -503,7 +501,7 @@ func allClosed(r *registry.ConnectionRegistry) <-chan struct{} {
 // splitList splits a comma-separated env value, dropping blanks.
 func splitList(v string) []string {
 	var out []string
-	for _, p := range strings.Split(v, ",") {
+	for p := range strings.SplitSeq(v, ",") {
 		if p = strings.TrimSpace(p); p != "" {
 			out = append(out, p)
 		}

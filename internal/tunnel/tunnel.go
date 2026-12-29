@@ -34,11 +34,11 @@ import (
 // Sentinel errors returned by Acquire. HTTP listener maps these to 407/502;
 // SOCKS5 maps to RFC1929 0x01 / SOCKS reply 0x01.
 var (
-	ErrUnknownUser    = errors.New("tunnel: unknown user")
-	ErrBadPassword    = errors.New("tunnel: bad password")
-	ErrBrokenMapping  = errors.New("tunnel: mapping broken")
-	ErrUpstreamDial   = errors.New("tunnel: upstream dial failed")
-	ErrUpstreamAuth   = errors.New("tunnel: upstream rejected our credentials")
+	ErrUnknownUser   = errors.New("tunnel: unknown user")
+	ErrBadPassword   = errors.New("tunnel: bad password")
+	ErrBrokenMapping = errors.New("tunnel: mapping broken")
+	ErrUpstreamDial  = errors.New("tunnel: upstream dial failed")
+	ErrUpstreamAuth  = errors.New("tunnel: upstream rejected our credentials")
 	// ErrLoopbackDirect: the built-in default upstream refuses to dial the
 	// daemon's own loopback (or the unspecified address). Without this, a
 	// client of the proxy — e.g. any web page in a browser behind a bound

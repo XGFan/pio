@@ -133,11 +133,9 @@ func (p *UnifiedProxy) Serve(ctx context.Context) error {
 			wg.Wait()
 			return fmt.Errorf("accept: %w", err)
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			p.handleConn(ctx, conn)
-		}()
+		})
 	}
 }
 
