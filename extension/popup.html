@@ -18,7 +18,7 @@
     <section class="active-bar">
       <div class="active-info">
         <span class="active-label">Current</span>
-        <span id="active-name" class="active-name">Disabled</span>
+        <span id="active-name" class="active-name" role="status" aria-live="polite" aria-atomic="true">Disabled</span>
       </div>
       <button id="btn-direct" class="btn btn-ghost" type="button" hidden>Disable</button>
     </section>
@@ -36,7 +36,7 @@
         />
         <button class="btn btn-primary" type="submit">Save</button>
       </form>
-      <p id="add-error" class="error" hidden></p>
+      <p id="add-error" class="error" role="alert" aria-live="assertive" aria-atomic="true" hidden></p>
     </section>
 
     <main id="subs" class="subs"></main>

@@ -19,23 +19,27 @@
       <label for="password">Password</label>
       <input id="password" name="password" type="password" autocomplete="current-password" autofocus required />
       <button type="submit" id="submit-btn" class="primary">Sign in</button>
-      <p id="error" class="error" hidden></p>
+      <p id="error" class="error" role="alert" aria-atomic="true" hidden></p>
     </form>
   </main>
   <script>
     const form = document.getElementById('login-form');
+    const passwordEl = document.getElementById('password');
     const errEl = document.getElementById('error');
     const btn = document.getElementById('submit-btn');
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       errEl.hidden = true;
+      errEl.textContent = '';
+      passwordEl.removeAttribute('aria-invalid');
+      passwordEl.removeAttribute('aria-describedby');
       btn.disabled = true;
       btn.textContent = 'Signing in…';
       try {
         const r = await fetch('/web/api/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ password: document.getElementById('password').value }),
+          body: JSON.stringify({ password: passwordEl.value }),
         });
         if (r.ok) {
           location.href = '/app';
@@ -44,9 +48,13 @@
         const data = await r.json().catch(() => ({}));
         errEl.textContent = data.error || ('HTTP ' + r.status);
         errEl.hidden = false;
+        passwordEl.setAttribute('aria-invalid', 'true');
+        passwordEl.setAttribute('aria-describedby', 'error');
       } catch (err) {
         errEl.textContent = String(err);
         errEl.hidden = false;
+        passwordEl.setAttribute('aria-invalid', 'true');
+        passwordEl.setAttribute('aria-describedby', 'error');
       } finally {
         btn.disabled = false;
         btn.textContent = 'Sign in';

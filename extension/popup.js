@@ -30,6 +30,13 @@ async function setSubscription(subscription) {
 function showAddError(msg) {
   els.addError.textContent = msg;
   els.addError.hidden = !msg;
+  if (msg) {
+    els.subUrl.setAttribute('aria-invalid', 'true');
+    els.subUrl.setAttribute('aria-describedby', 'add-error');
+  } else {
+    els.subUrl.removeAttribute('aria-invalid');
+    els.subUrl.removeAttribute('aria-describedby');
+  }
 }
 
 // hostLabel renders a short, human-friendly label for the subscription source.
@@ -123,11 +130,12 @@ async function disableProxy() {
 
 function renderProxy(proxy, activeProxy) {
   const node = els.proxyTpl.content.firstElementChild.cloneNode(true);
-  if (activeProxy && activeProxy.id === proxy.id) node.classList.add('selected');
+  const selected = !!(activeProxy && activeProxy.id === proxy.id);
+  if (selected) node.classList.add('selected');
   node.querySelector('[data-name]').textContent = proxy.name;
-  node
-    .querySelector('.proxy-btn')
-    .addEventListener('click', () => selectProxy(proxy.id));
+  const btn = node.querySelector('.proxy-btn');
+  btn.setAttribute('aria-pressed', String(selected));
+  btn.addEventListener('click', () => selectProxy(proxy.id));
   return node;
 }
 
@@ -164,6 +172,8 @@ function renderSubscription(sub, activeProxy) {
   if (sub.error) {
     const errEl = document.createElement('p');
     errEl.className = 'sub-error error';
+    errEl.setAttribute('role', 'alert');
+    errEl.setAttribute('aria-atomic', 'true');
     errEl.textContent = sub.error;
     node.appendChild(errEl);
   }

@@ -116,6 +116,19 @@ function settingsFingerprint(s) {
 // --- Render ---
 
 const $app = document.getElementById('app');
+const $liveStatus = document.getElementById('live-status');
+const $liveAlert = document.getElementById('live-alert');
+
+function announce(target, msg) {
+  if (!target) return;
+  target.textContent = '';
+  if (!msg) return;
+  // Re-trigger announcement even when repeating the same message.
+  requestAnimationFrame(() => { target.textContent = msg; });
+}
+
+function announceStatus(msg) { announce($liveStatus, msg); }
+function announceAlert(msg) { announce($liveAlert, msg); }
 
 function render() {
   $app.innerHTML = '';
@@ -281,7 +294,7 @@ function openManualProxyModal(existing) {
     type: 'password',
     placeholder: isEdit ? 'leave blank to keep current password' : '',
   });
-  const errEl = el('div', { class: 'banner error', style: 'display:none' });
+  const errEl = el('div', { class: 'banner error', role: 'alert', 'aria-atomic': 'true', style: 'display:none' });
   const submitBtn = el('button', { class: 'primary' }, isEdit ? 'Save' : 'Add');
 
   let closeModal = () => { root.innerHTML = ''; };
@@ -465,7 +478,7 @@ function systemSection() {
         }, 'Apply'),
       ),
       universalPasswordRow(),
-      state.listenerError ? el('div', { class: 'banner error' }, state.listenerError) : null,
+      state.listenerError ? el('div', { class: 'banner error', role: 'alert', 'aria-atomic': 'true' }, state.listenerError) : null,
     ),
   );
   return section;
@@ -586,10 +599,15 @@ async function copySubscriptionURL() {
     const r = await apiGET('/api/v1/subscription-url');
     if (!r || !r.enabled || !r.url) {
       state.errors.subscription = 'Subscription is not active. Enable it and set a universal password first, then Apply.';
+      announceAlert(state.errors.subscription);
     } else {
       await copyText(r.url);
+      announceStatus('Subscription link copied to clipboard.');
     }
-  } catch (e) { state.errors.subscription = 'Copy failed: ' + e.message; }
+  } catch (e) {
+    state.errors.subscription = 'Copy failed: ' + e.message;
+    announceAlert(state.errors.subscription);
+  }
   render();
 }
 
@@ -616,8 +634,14 @@ async function testLatency() {
   const btns = document.querySelectorAll('.test-latency-btn');
   btns.forEach(b => { b.disabled = true; b.classList.add('spinning'); });
   delete state.errors.webshare;
-  try { await apiPOST('/api/v1/upstreams/test-latency'); }
-  catch (e) { state.errors.webshare = 'Latency test failed: ' + e.message; }
+  announceStatus('Testing proxy latency…');
+  try {
+    await apiPOST('/api/v1/upstreams/test-latency');
+    announceStatus('Latency test complete.');
+  } catch (e) {
+    state.errors.webshare = 'Latency test failed: ' + e.message;
+    announceAlert(state.errors.webshare);
+  }
   await refreshAll();
 }
 
@@ -627,8 +651,14 @@ async function testLatency() {
 async function testUpstreamLatency(id, btn) {
   if (btn) { btn.disabled = true; btn.classList.add('spinning'); }
   delete state.errors['manual:' + id];
-  try { await apiPOST(`/api/v1/upstreams/${encodeURIComponent(id)}/test-latency`); }
-  catch (e) { state.errors['manual:' + id] = 'Connectivity test failed: ' + e.message; }
+  announceStatus('Testing proxy connectivity…');
+  try {
+    await apiPOST(`/api/v1/upstreams/${encodeURIComponent(id)}/test-latency`);
+    announceStatus('Connectivity test complete.');
+  } catch (e) {
+    state.errors['manual:' + id] = 'Connectivity test failed: ' + e.message;
+    announceAlert(state.errors['manual:' + id]);
+  }
   await refreshAll();
 }
 
@@ -705,7 +735,7 @@ function openReplaceProxyModal(u) {
   const root = document.getElementById('modal-root');
   root.innerHTML = '';
 
-  const resultEl = el('div', { class: 'banner', style: 'display:none' });
+  const resultEl = el('div', { class: 'banner', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true', style: 'display:none' });
   const proxySelectEl = el('select', {});
 
   const radioCountry = el('input', { type: 'radio', name: 'replacewith', value: 'country' });
@@ -721,6 +751,8 @@ function openReplaceProxyModal(u) {
   const showResult = (msg, isError) => {
     resultEl.textContent = msg;
     resultEl.className = 'banner ' + (isError ? 'error' : 'note');
+    resultEl.setAttribute('role', isError ? 'alert' : 'status');
+    resultEl.setAttribute('aria-live', isError ? 'assertive' : 'polite');
     resultEl.style.display = '';
   };
 
@@ -948,7 +980,7 @@ function openRulesModal(user) {
   }));
   const rows = [];
   const list = el('div', { class: 'rules-list' });
-  const errEl = el('div', { class: 'banner error', style: 'display:none' });
+  const errEl = el('div', { class: 'banner error', role: 'alert', 'aria-atomic': 'true', style: 'display:none' });
   const saveBtn = el('button', { class: 'primary' }, 'Save');
 
   const addRow = (rule) => {
@@ -1174,7 +1206,7 @@ function openAddKeyModal() {
 
   const labelInput = inputEl({ autofocus: '' });
   const keyInput = inputEl({ type: 'password' });
-  const errEl = el('div', { class: 'banner error', style: 'display:none' });
+  const errEl = el('div', { class: 'banner error', role: 'alert', 'aria-atomic': 'true', style: 'display:none' });
   const submitBtn = el('button', { class: 'primary' }, 'Add');
 
   let closeModal = () => { root.innerHTML = ''; };
@@ -1390,7 +1422,7 @@ function armConfirm(trigger, action) {
 function inlineError(scope) {
   const msg = state.errors[scope];
   if (!msg) return null;
-  return el('div', { class: 'banner error inline-error' },
+  return el('div', { class: 'banner error inline-error', role: 'alert', 'aria-atomic': 'true' },
     el('span', { class: 'msg' }, msg),
     el('button', {
       class: 'icon', title: 'Dismiss', 'aria-label': 'Dismiss',
@@ -1433,6 +1465,10 @@ function mountModal(root, backdrop) {
   backdrop.addEventListener('mouseup', (e) => { if (e.target !== backdrop) pressedBackdrop = false; });
   backdrop.addEventListener('click', (e) => { if (e.target === backdrop && pressedBackdrop) close(); });
   root.appendChild(backdrop);
+  backdrop.querySelectorAll('.banner.error').forEach((node) => {
+    if (!node.hasAttribute('role')) node.setAttribute('role', 'alert');
+    if (!node.hasAttribute('aria-atomic')) node.setAttribute('aria-atomic', 'true');
+  });
   const first = backdrop.querySelector('[autofocus], input, select, button');
   if (first && typeof first.focus === 'function') first.focus();
   return close;

@@ -9,3 +9,8 @@ test('popup.html declares English document language', () => {
   assert.match(popupHtml, /<html\s+lang="en">/);
   assert.doesNotMatch(popupHtml, /lang="zh-CN"/);
 });
+
+test('popup.html declares ARIA live regions for active proxy status and form errors', () => {
+  assert.match(popupHtml, /id="active-name"[^>]*role="status"[^>]*aria-live="polite"/);
+  assert.match(popupHtml, /id="add-error"[^>]*role="alert"/);
+});
