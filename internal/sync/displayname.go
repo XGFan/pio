@@ -63,6 +63,9 @@ func parseDisplayName(s string) (cc, label string, seq int, ok bool) {
 // "{CC}-{label}-{NN}" form. Callers use it to migrate stored names to
 // the new layout while leaving user-renamed names alone.
 func parseLegacyDisplayName(s string) (cc, label string, seq int, ok bool) {
+	if len(s) < 6 || s[2] != '-' || s[0] < 'A' || s[0] > 'Z' || s[1] < 'A' || s[1] > 'Z' {
+		return "", "", 0, false
+	}
 	m := legacyDisplayNameRe.FindStringSubmatch(s)
 	if m == nil {
 		return "", "", 0, false

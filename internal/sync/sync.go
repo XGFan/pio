@@ -1,8 +1,7 @@
 // Package sync implements the webshare proxy-list sync workflow. One
 // SyncKey call corresponds to one API key: fetch the full upstream list,
 // reconcile against the local SQLite cache, and update ApiKey.LastSyncedAt.
-//
-// Multi-key concurrency is Phase 6. Phase 1 is single-key, on-demand.
+// SyncKeys orchestrates bounded-concurrency multi-key syncs.
 package sync
 
 import (
@@ -11,6 +10,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"fmt"
+	"strconv"
+	stdsync "sync"
 	"time"
 
 	"github.com/guofan/pio/internal/crypto"
@@ -18,7 +19,13 @@ import (
 	"github.com/guofan/pio/internal/webshare"
 )
 
-const upstreamPasswordAAD = "upstream_proxies.encrypted_password"
+const (
+	upstreamPasswordAAD = "upstream_proxies.encrypted_password"
+
+	// DefaultSyncConcurrency is the default upper bound on how many API keys
+	// SyncKeys fetches and reconciles in parallel.
+	DefaultSyncConcurrency = 4
+)
 
 // Fetcher is the seam between the sync service and webshare.Client. The
 // real implementation is the webshare package; tests supply a fake.
@@ -39,15 +46,23 @@ func DefaultFetcherFactory(apiKey string) Fetcher {
 }
 
 // Service owns one *sql.DB and the master key. It is safe for concurrent
-// SyncKey calls on different IDs; concurrent calls on the same ID will
-// serialize through SQLite locking but the design assumes a single-flight
-// per key (Phase 6 adds a per-key mutex).
+// SyncKey calls across different keys (which run in parallel) and on the same
+// keyID (which serialize via a per-key mutex).
 type Service struct {
 	db         *sql.DB
 	masterKey  []byte
+	pwdCipher  *crypto.Cipher
+	pwdAAD     []byte
 	newFetcher FetcherFactory
 	// now is injectable for deterministic tests.
 	now func() time.Time
+
+	keyMuMu stdsync.Mutex
+	keyMus  map[int64]*stdsync.Mutex
+	// writeMu serializes the SQLite write transaction across concurrent keys
+	// so deferred transactions don't race to upgrade from read to write and
+	// fail with SQLITE_BUSY_SNAPSHOT. Network fetches still run in parallel.
+	writeMu stdsync.Mutex
 }
 
 // NewService wires a sync service.
@@ -55,15 +70,96 @@ func NewService(db *sql.DB, masterKey []byte, factory FetcherFactory) *Service {
 	if factory == nil {
 		factory = DefaultFetcherFactory
 	}
-	return &Service{db: db, masterKey: masterKey, newFetcher: factory, now: time.Now}
+	pwdCipher, _ := crypto.NewCipher(masterKey)
+	return &Service{
+		db:         db,
+		masterKey:  masterKey,
+		pwdCipher:  pwdCipher,
+		pwdAAD:     crypto.ColumnAAD(upstreamPasswordAAD),
+		newFetcher: factory,
+		now:        time.Now,
+		keyMus:     make(map[int64]*stdsync.Mutex),
+	}
+}
+
+func (s *Service) lockKey(keyID int64) func() {
+	s.keyMuMu.Lock()
+	if s.keyMus == nil {
+		s.keyMus = make(map[int64]*stdsync.Mutex)
+	}
+	mu, ok := s.keyMus[keyID]
+	if !ok {
+		mu = &stdsync.Mutex{}
+		s.keyMus[keyID] = mu
+	}
+	s.keyMuMu.Unlock()
+
+	mu.Lock()
+	return mu.Unlock
 }
 
 // StableID returns the 16-hex-char prefix of sha1("host:port:username"),
 // the canonical primary key for an upstream proxy. Stable across syncs
 // and across rotation of webshare's own internal IDs.
 func StableID(host string, port int, username string) string {
-	sum := sha1.Sum(fmt.Appendf(nil, "%s:%d:%s", host, port, username))
-	return hex.EncodeToString(sum[:])[:16]
+	var stack [64]byte
+	buf := append(stack[:0], host...)
+	buf = append(buf, ':')
+	buf = strconv.AppendInt(buf, int64(port), 10)
+	buf = append(buf, ':')
+	buf = append(buf, username...)
+	sum := sha1.Sum(buf)
+	var hexOut [16]byte
+	hex.Encode(hexOut[:], sum[:8])
+	return string(hexOut[:])
+}
+
+// SyncKeys runs SyncKey concurrently across keyIDs, bounded to maxConcurrency
+// parallel workers (defaulting to DefaultSyncConcurrency when <= 0). Failures
+// are isolated per key: one failing or retrying key does not cancel or block
+// healthy sibling keys. Returns nil when every key succeeds, or a map of
+// keyID -> error for failed keys.
+func (s *Service) SyncKeys(ctx context.Context, keyIDs []int64, maxConcurrency int) map[int64]error {
+	if len(keyIDs) == 0 {
+		return nil
+	}
+	if maxConcurrency <= 0 {
+		maxConcurrency = DefaultSyncConcurrency
+	}
+	if maxConcurrency > len(keyIDs) {
+		maxConcurrency = len(keyIDs)
+	}
+
+	sem := make(chan struct{}, maxConcurrency)
+	var wg stdsync.WaitGroup
+	var errMu stdsync.Mutex
+	errs := make(map[int64]error)
+
+	for _, keyID := range keyIDs {
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			errMu.Lock()
+			errs[keyID] = ctx.Err()
+			errMu.Unlock()
+			continue
+		}
+		wg.Add(1)
+		go func(id int64) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if err := s.SyncKey(ctx, id); err != nil {
+				errMu.Lock()
+				errs[id] = err
+				errMu.Unlock()
+			}
+		}(keyID)
+	}
+	wg.Wait()
+	if len(errs) == 0 {
+		return nil
+	}
+	return errs
 }
 
 // SyncKey reconciles upstream_proxies for the given API key with the live
@@ -71,6 +167,22 @@ func StableID(host string, port int, username string) string {
 // LastSyncError cleared. On error, LastSyncError is set and LastSyncedAt
 // is left untouched (so the UI can still show the most recent good sync).
 func (s *Service) SyncKey(ctx context.Context, keyID int64) error {
+	unlock := s.lockKey(keyID)
+	defer unlock()
+
+	pwdCipher := s.pwdCipher
+	if pwdCipher == nil {
+		var err error
+		pwdCipher, err = crypto.NewCipher(s.masterKey)
+		if err != nil {
+			return fmt.Errorf("init password cipher: %w", err)
+		}
+	}
+	pwdAAD := s.pwdAAD
+	if pwdAAD == nil {
+		pwdAAD = crypto.ColumnAAD(upstreamPasswordAAD)
+	}
+
 	plain, label, err := repo.GetApiKeyPlain(ctx, s.db, s.masterKey, keyID)
 	if err != nil {
 		return fmt.Errorf("load api key %d: %w", keyID, err)
@@ -80,9 +192,14 @@ func (s *Service) SyncKey(ctx context.Context, keyID int64) error {
 	proxies, fetchErr := fetcher.ListProxies(ctx)
 	if fetchErr != nil {
 		// Record the error on a best-effort basis; surface the original.
+		s.writeMu.Lock()
 		_ = repo.MarkApiKeySyncError(ctx, s.db, keyID, fetchErr.Error())
+		s.writeMu.Unlock()
 		return fmt.Errorf("fetch proxies for key %d: %w", keyID, fetchErr)
 	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
 
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -90,7 +207,7 @@ func (s *Service) SyncKey(ctx context.Context, keyID int64) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	existing, err := loadExistingUpstreams(ctx, tx, keyID)
+	existing, err := loadExistingUpstreams(ctx, tx, keyID, len(proxies))
 	if err != nil {
 		return err
 	}
@@ -101,69 +218,115 @@ func (s *Service) SyncKey(ctx context.Context, keyID int64) error {
 	// absent here were rotated out and get deleted below; computing the set up
 	// front lets the allocator free their display-name slots for reuse so a
 	// same-country replacement keeps the old name.
+	ids := make([]string, len(proxies))
 	incoming := make(map[string]struct{}, len(proxies))
-	for _, p := range proxies {
-		incoming[StableID(p.ProxyAddress, p.Port, p.Username)] = struct{}{}
+	for i, p := range proxies {
+		id := StableID(p.ProxyAddress, p.Port, p.Username)
+		ids[i] = id
+		incoming[id] = struct{}{}
 	}
-	alloc := buildSeqAllocator(existing, incoming, sanitized)
+	var alloc *seqAllocator
+
+	var updateStmt, insertStmt, deleteStmt *sql.Stmt
+	defer func() {
+		if updateStmt != nil {
+			_ = updateStmt.Close()
+		}
+		if insertStmt != nil {
+			_ = insertStmt.Close()
+		}
+		if deleteStmt != nil {
+			_ = deleteStmt.Close()
+		}
+	}()
 
 	now := s.now().UTC()
-	for _, p := range proxies {
-		id := StableID(p.ProxyAddress, p.Port, p.Username)
-
-		encPwd, err := crypto.Encrypt(s.masterKey, []byte(p.Password), crypto.ColumnAAD(upstreamPasswordAAD))
-		if err != nil {
-			return fmt.Errorf("encrypt password: %w", err)
-		}
+	for i, p := range proxies {
+		id := ids[i]
 
 		if existingRow, ok := existing[id]; ok {
-			// Existing row: refresh mutable metadata, leave display_name
-			// untouched so user renames stick — UNLESS the
+			// Existing row: refresh mutable metadata only when changed, and
+			// leave display_name untouched so user renames stick — UNLESS the
 			// stored name still uses the legacy "{CC}-{label}-{NN}" form,
 			// in which case rewrite it to the canonical "{label}-{CC}-{NN}".
-			newDN := ""
+			displayName := existingRow.displayName
+			displayNameChanged := false
 			if _, _, legacySeq, isLegacy := parseLegacyDisplayName(existingRow.displayName); isLegacy {
-				newDN = formatDisplayName(p.CountryCode, sanitized, legacySeq)
+				displayName = formatDisplayName(p.CountryCode, sanitized, legacySeq)
+				displayNameChanged = displayName != existingRow.displayName
 			}
-			if newDN != "" {
-				if _, err := tx.ExecContext(ctx, `
+
+			existingPwd, decErr := pwdCipher.Decrypt(existingRow.encryptedPassword, pwdAAD)
+			passwordChanged := decErr != nil || string(existingPwd) != p.Password
+
+			changed := existingRow.host != p.ProxyAddress ||
+				existingRow.port != p.Port ||
+				existingRow.username != p.Username ||
+				passwordChanged ||
+				existingRow.countryCode != p.CountryCode ||
+				existingRow.cityName != p.CityName ||
+				displayNameChanged
+			if !changed {
+				continue
+			}
+
+			encPwd := existingRow.encryptedPassword
+			if passwordChanged {
+				encPwd, err = pwdCipher.Encrypt([]byte(p.Password), pwdAAD)
+				if err != nil {
+					return fmt.Errorf("encrypt password: %w", err)
+				}
+			}
+			if updateStmt == nil {
+				updateStmt, err = tx.PrepareContext(ctx, `
 					UPDATE upstream_proxies
 					   SET host=?, port=?, username=?, encrypted_password=?,
 					       country_code=?, city_name=?, display_name=?,
 					       last_seen_at=?
 					 WHERE id=?
-				`, p.ProxyAddress, p.Port, p.Username, encPwd,
-					p.CountryCode, p.CityName, newDN, now, id); err != nil {
-					return fmt.Errorf("update upstream %s: %w", id, err)
+				`)
+				if err != nil {
+					return fmt.Errorf("prepare update upstream: %w", err)
 				}
-			} else {
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE upstream_proxies
-					   SET host=?, port=?, username=?, encrypted_password=?,
-					       country_code=?, city_name=?, last_seen_at=?
-					 WHERE id=?
-				`, p.ProxyAddress, p.Port, p.Username, encPwd,
-					p.CountryCode, p.CityName, now, id); err != nil {
-					return fmt.Errorf("update upstream %s: %w", id, err)
-				}
+			}
+			if _, err := updateStmt.ExecContext(ctx,
+				p.ProxyAddress, p.Port, p.Username, encPwd,
+				p.CountryCode, p.CityName, displayName, now, id,
+			); err != nil {
+				return fmt.Errorf("update upstream %s: %w", id, err)
 			}
 			continue
 		}
 
-		// New row: allocate the lowest free seq for this country, generate
-		// DisplayName.
+		// New row: encrypt password, allocate the lowest free seq for this
+		// country, generate DisplayName.
+		encPwd, err := pwdCipher.Encrypt([]byte(p.Password), pwdAAD)
+		if err != nil {
+			return fmt.Errorf("encrypt password: %w", err)
+		}
+		if alloc == nil {
+			alloc = buildSeqAllocator(existing, incoming, sanitized)
+		}
 		dn := formatDisplayName(p.CountryCode, sanitized, alloc.next(p.CountryCode))
-		// Set `source` explicitly rather than relying on the column DEFAULT —
-		// the load path (loadExistingUpstreams) and the stale-row DELETE both
-		// filter on source='webshare', so the value here is part of the
-		// load/store invariant, not a cosmetic write.
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO upstream_proxies
-				(id, source, source_api_key_id, host, port, username, encrypted_password,
-				 protocol, display_name, country_code, city_name, last_seen_at)
-			VALUES (?, 'webshare', ?, ?, ?, ?, ?, 'http', ?, ?, ?, ?)
-		`, id, keyID, p.ProxyAddress, p.Port, p.Username, encPwd,
-			dn, p.CountryCode, p.CityName, now); err != nil {
+		if insertStmt == nil {
+			// Set `source` explicitly rather than relying on the column DEFAULT —
+			// the load path (loadExistingUpstreams) and the stale-row DELETE both
+			// filter on source='webshare', so the value here is part of the
+			// load/store invariant, not a cosmetic write.
+			insertStmt, err = tx.PrepareContext(ctx, `
+				INSERT INTO upstream_proxies
+					(id, source, source_api_key_id, host, port, username, encrypted_password,
+					 protocol, display_name, country_code, city_name, last_seen_at)
+				VALUES (?, 'webshare', ?, ?, ?, ?, ?, 'http', ?, ?, ?, ?)
+			`)
+			if err != nil {
+				return fmt.Errorf("prepare insert upstream: %w", err)
+			}
+		}
+		if _, err := insertStmt.ExecContext(ctx,
+			id, keyID, p.ProxyAddress, p.Port, p.Username, encPwd,
+			dn, p.CountryCode, p.CityName, now,
+		); err != nil {
 			return fmt.Errorf("insert upstream %s: %w", id, err)
 		}
 	}
@@ -179,11 +342,27 @@ func (s *Service) SyncKey(ctx context.Context, keyID int64) error {
 		if _, ok := incoming[id]; ok {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx,
-			`DELETE FROM upstream_proxies WHERE id=? AND source='webshare'`, id,
-		); err != nil {
+		if deleteStmt == nil {
+			deleteStmt, err = tx.PrepareContext(ctx,
+				`DELETE FROM upstream_proxies WHERE id=? AND source='webshare'`,
+			)
+			if err != nil {
+				return fmt.Errorf("prepare delete stale: %w", err)
+			}
+		}
+		if _, err := deleteStmt.ExecContext(ctx, id); err != nil {
 			return fmt.Errorf("delete stale %s: %w", id, err)
 		}
+	}
+
+	// Refresh last_seen_at for all surviving webshare rows of this key in one
+	// bulk statement so unchanged rows keep accurate timestamps without
+	// per-row UPDATE statements.
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE upstream_proxies SET last_seen_at = ? WHERE source_api_key_id = ? AND source = 'webshare'`,
+		now, keyID,
+	); err != nil {
+		return fmt.Errorf("refresh last_seen_at for key %d: %w", keyID, err)
 	}
 
 	if err := repo.MarkApiKeySyncSuccess(ctx, tx, keyID, now); err != nil {
@@ -223,14 +402,20 @@ func (s *Service) WebshareConfig(ctx context.Context, keyID int64) (*webshare.Co
 }
 
 type existingUpstream struct {
-	id          string
-	displayName string
-	countryCode string
+	id                string
+	host              string
+	port              int
+	username          string
+	encryptedPassword []byte
+	countryCode       string
+	cityName          string
+	displayName       string
 }
 
-func loadExistingUpstreams(ctx context.Context, tx *sql.Tx, keyID int64) (map[string]existingUpstream, error) {
+func loadExistingUpstreams(ctx context.Context, tx *sql.Tx, keyID int64, sizeHint int) (map[string]existingUpstream, error) {
 	rows, err := tx.QueryContext(ctx,
-		`SELECT id, display_name, country_code FROM upstream_proxies
+		`SELECT id, host, port, username, encrypted_password, country_code, city_name, display_name
+		   FROM upstream_proxies
 		  WHERE source_api_key_id = ? AND source = 'webshare'`,
 		keyID,
 	)
@@ -238,10 +423,13 @@ func loadExistingUpstreams(ctx context.Context, tx *sql.Tx, keyID int64) (map[st
 		return nil, fmt.Errorf("load existing upstreams: %w", err)
 	}
 	defer rows.Close()
-	out := make(map[string]existingUpstream)
+	out := make(map[string]existingUpstream, sizeHint)
 	for rows.Next() {
 		var e existingUpstream
-		if err := rows.Scan(&e.id, &e.displayName, &e.countryCode); err != nil {
+		if err := rows.Scan(
+			&e.id, &e.host, &e.port, &e.username, &e.encryptedPassword,
+			&e.countryCode, &e.cityName, &e.displayName,
+		); err != nil {
 			return nil, err
 		}
 		out[e.id] = e

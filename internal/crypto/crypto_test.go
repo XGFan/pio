@@ -100,6 +100,53 @@ func TestNonceUniqueness(t *testing.T) {
 	}
 }
 
+func TestCipherReuseAndInterop(t *testing.T) {
+	key := mustKey(t)
+	if _, err := NewCipher(make([]byte, 16)); !errors.Is(err, ErrInvalidKey) {
+		t.Fatalf("NewCipher bad key len: got %v want ErrInvalidKey", err)
+	}
+
+	c, err := NewCipher(key)
+	if err != nil {
+		t.Fatalf("NewCipher: %v", err)
+	}
+	aad := ColumnAAD("upstream_proxies.encrypted_password")
+	pt := []byte("proxy-secret-password")
+
+	blob1, err := c.Encrypt(pt, aad)
+	if err != nil {
+		t.Fatalf("Cipher.Encrypt 1: %v", err)
+	}
+	blob2, err := c.Encrypt(pt, aad)
+	if err != nil {
+		t.Fatalf("Cipher.Encrypt 2: %v", err)
+	}
+	if bytes.Equal(blob1, blob2) {
+		t.Fatal("Cipher.Encrypt reused nonce")
+	}
+
+	got, err := c.Decrypt(blob1, aad)
+	if err != nil || !bytes.Equal(got, pt) {
+		t.Fatalf("Cipher.Decrypt = (%q, %v), want (%q, nil)", got, err, pt)
+	}
+	// Interop with package-level Decrypt and Encrypt.
+	gotPkg, err := Decrypt(key, blob1, aad)
+	if err != nil || !bytes.Equal(gotPkg, pt) {
+		t.Fatalf("Decrypt(Cipher.Encrypt) = (%q, %v), want (%q, nil)", gotPkg, err, pt)
+	}
+	pkgBlob, err := Encrypt(key, pt, aad)
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	gotFromPkg, err := c.Decrypt(pkgBlob, aad)
+	if err != nil || !bytes.Equal(gotFromPkg, pt) {
+		t.Fatalf("Cipher.Decrypt(Encrypt) = (%q, %v), want (%q, nil)", gotFromPkg, err, pt)
+	}
+	if _, err := c.Decrypt(blob1, ColumnAAD("other")); err == nil {
+		t.Fatal("Cipher.Decrypt accepted wrong AAD")
+	}
+}
+
 func TestSecretRedaction(t *testing.T) {
 	const cleartext = "super-secret-api-key"
 	s := Secret(cleartext)

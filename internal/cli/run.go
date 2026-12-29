@@ -2,9 +2,11 @@ package cli
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -244,62 +246,7 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 	apiSrv.Deps().ProxyStatus = func() (bool, string) {
 		return lset.Status()
 	}
-	apiSrv.Deps().ReplaceUpstream = func(ctx context.Context, upstreamID string, in api.ReplaceUpstreamInput) (*api.ReplaceUpstreamResult, error) {
-		up, err := repo.GetUpstream(ctx, db, upstreamID)
-		if err != nil {
-			return nil, err // repo.ErrNotFound → 404 in the handler
-		}
-		if up.Source != repo.SourceWebshare || up.SourceApiKeyID == nil {
-			return nil, api.ErrNotWebshareUpstream
-		}
-		rw := webshare.ReplaceWith{Type: in.ReplaceWith}
-		switch in.ReplaceWith {
-		case "country":
-			rw.CountryCode = in.CountryCode
-		case "asn":
-			rw.ASNNumbers = in.ASNNumbers
-		}
-		res, err := syncSvc.ReplaceByIP(ctx, *up.SourceApiKeyID, up.Host, rw, in.DryRun)
-		if err != nil {
-			return nil, err
-		}
-		// A real replacement changed the account's proxy list. Webshare
-		// processes it asynchronously (the response is "pending"), so re-sync
-		// in a bounded loop until the replaced proxy disappears from the
-		// account — then the local DB reliably reflects the new proxy. Rebuild
-		// routing afterwards (prunes the now-deleted old upstream + tears down
-		// its connections).
-		if !in.DryRun {
-			var lastSyncErr error
-			for attempt := 0; attempt < 6; attempt++ {
-				if attempt > 0 {
-					time.Sleep(time.Second)
-				}
-				if lastSyncErr = syncSvc.SyncKey(ctx, *up.SourceApiKeyID); lastSyncErr != nil {
-					continue
-				}
-				if _, gerr := repo.GetUpstream(ctx, db, upstreamID); errors.Is(gerr, repo.ErrNotFound) {
-					break // old proxy gone → the replacement is reflected locally
-				}
-			}
-			if lastSyncErr != nil {
-				fmt.Fprintf(deps.Stderr, "replace: re-sync after replace failed: %v\n", lastSyncErr)
-			}
-			_ = core.RebuildAfterSync(ctx, func(u, oldUp string) {
-				reg.CloseByUserUpstream(u, oldUp)
-				hub.Broadcast("mapping_broken", map[string]any{"username": u, "old_upstream_id": oldUp})
-			})
-			_ = repo.AuditLog(ctx, db, "ui", "proxy_replace",
-				fmt.Sprintf(`{"upstream_id":%q,"replace_with":%q}`, upstreamID, in.ReplaceWith))
-			hub.Broadcast("proxy_replaced", map[string]any{"upstream_id": upstreamID})
-		}
-		return &api.ReplaceUpstreamResult{
-			DryRun:         res.DryRun,
-			State:          res.State,
-			ProxiesRemoved: res.ProxiesRemoved,
-			ProxiesAdded:   res.ProxiesAdded,
-		}, nil
-	}
+	apiSrv.Deps().ReplaceUpstream = newReplaceUpstreamHandler(db, core, reg, hub, syncSvc, deps.Stderr, time.Second)
 	apiSrv.Deps().TestAllLatency = func(ctx context.Context) ([]api.LatencyResult, error) {
 		ups, err := repo.ListAllResolvedUpstreams(ctx, db, masterKey)
 		if err != nil {
@@ -443,12 +390,13 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 				if err != nil {
 					continue
 				}
+				activeIDs := make([]int64, 0, len(keys))
 				for _, k := range keys {
-					if !k.Active {
-						continue
+					if k.Active {
+						activeIDs = append(activeIDs, k.ID)
 					}
-					_ = syncSvc.SyncKey(runCtx, k.ID)
 				}
+				_ = syncSvc.SyncKeys(runCtx, activeIDs, syncpkg.DefaultSyncConcurrency)
 				_ = core.RebuildAfterSync(runCtx, func(u, oldUp string) {
 					reg.CloseByUserUpstream(u, oldUp)
 					hub.Broadcast("mapping_broken", map[string]any{"username": u, "old_upstream_id": oldUp})
@@ -478,6 +426,88 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 	lset.Stop() // release listener sockets cleanly on shutdown
 	<-syncTickerDone
 	return 0
+}
+
+// newReplaceUpstreamHandler builds the api.Deps.ReplaceUpstream callback.
+// Extracted from runDaemon so polling and context-cancellation behavior can
+// be unit-tested directly.
+func newReplaceUpstreamHandler(
+	db *sql.DB,
+	core *routing.Core,
+	reg *registry.ConnectionRegistry,
+	hub *ws.Hub,
+	syncSvc *syncpkg.Service,
+	stderr io.Writer,
+	pollInterval time.Duration,
+) func(ctx context.Context, upstreamID string, in api.ReplaceUpstreamInput) (*api.ReplaceUpstreamResult, error) {
+	return func(ctx context.Context, upstreamID string, in api.ReplaceUpstreamInput) (*api.ReplaceUpstreamResult, error) {
+		up, err := repo.GetUpstream(ctx, db, upstreamID)
+		if err != nil {
+			return nil, err // repo.ErrNotFound → 404 in the handler
+		}
+		if up.Source != repo.SourceWebshare || up.SourceApiKeyID == nil {
+			return nil, api.ErrNotWebshareUpstream
+		}
+		rw := webshare.ReplaceWith{Type: in.ReplaceWith}
+		switch in.ReplaceWith {
+		case "country":
+			rw.CountryCode = in.CountryCode
+		case "asn":
+			rw.ASNNumbers = in.ASNNumbers
+		}
+		res, err := syncSvc.ReplaceByIP(ctx, *up.SourceApiKeyID, up.Host, rw, in.DryRun)
+		if err != nil {
+			return nil, err
+		}
+		// A real replacement changed the account's proxy list. Webshare
+		// processes it asynchronously (the response is "pending"), so re-sync
+		// in a bounded loop until the replaced proxy disappears from the
+		// account — then the local DB reliably reflects the new proxy. Rebuild
+		// routing afterwards (prunes the now-deleted old upstream + tears down
+		// its connections).
+		if !in.DryRun {
+			var lastSyncErr error
+			for attempt := 0; attempt < 6; attempt++ {
+				if attempt > 0 {
+					t := time.NewTimer(pollInterval)
+					select {
+					case <-ctx.Done():
+						t.Stop()
+						return nil, ctx.Err()
+					case <-t.C:
+					}
+				}
+				if err := ctx.Err(); err != nil {
+					return nil, err
+				}
+				if lastSyncErr = syncSvc.SyncKey(ctx, *up.SourceApiKeyID); lastSyncErr != nil {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
+					continue
+				}
+				if _, gerr := repo.GetUpstream(ctx, db, upstreamID); errors.Is(gerr, repo.ErrNotFound) {
+					break // old proxy gone → the replacement is reflected locally
+				}
+			}
+			if lastSyncErr != nil && stderr != nil {
+				fmt.Fprintf(stderr, "replace: re-sync after replace failed: %v\n", lastSyncErr)
+			}
+			_ = core.RebuildAfterSync(ctx, func(u, oldUp string) {
+				reg.CloseByUserUpstream(u, oldUp)
+				hub.Broadcast("mapping_broken", map[string]any{"username": u, "old_upstream_id": oldUp})
+			})
+			_ = repo.AuditLog(ctx, db, "ui", "proxy_replace",
+				fmt.Sprintf(`{"upstream_id":%q,"replace_with":%q}`, upstreamID, in.ReplaceWith))
+			hub.Broadcast("proxy_replaced", map[string]any{"upstream_id": upstreamID})
+		}
+		return &api.ReplaceUpstreamResult{
+			DryRun:         res.DryRun,
+			State:          res.State,
+			ProxiesRemoved: res.ProxiesRemoved,
+			ProxiesAdded:   res.ProxiesAdded,
+		}, nil
+	}
 }
 
 // isLoopback returns true for 127.0.0.1, ::1, or "localhost".

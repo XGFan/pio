@@ -27,6 +27,62 @@ func ColumnAAD(columnName string) []byte {
 // ErrInvalidKey is returned by Encrypt/Decrypt when the master key is not 32 bytes.
 var ErrInvalidKey = errors.New("crypto: master key must be 32 bytes (AES-256)")
 
+// Cipher wraps a pre-initialized AES-256-GCM AEAD so callers encrypting or
+// decrypting many values with the same master key avoid rebuilding the AES key
+// schedule and GCM state on every call. It is safe for concurrent use.
+type Cipher struct {
+	aead cipher.AEAD
+}
+
+// NewCipher validates key (must be 32 bytes) and returns a reusable AES-256-GCM Cipher.
+func NewCipher(key []byte) (*Cipher, error) {
+	if len(key) != 32 {
+		return nil, ErrInvalidKey
+	}
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("aes new cipher: %w", err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("gcm new: %w", err)
+	}
+	return &Cipher{aead: aead}, nil
+}
+
+// Encrypt seals plaintext with AES-256-GCM using a fresh random nonce. Output layout:
+//
+//	nonce(12) || ciphertext || tag(16)
+//
+// AAD is required and bound to the ciphertext; supplying a different AAD at
+// Decrypt time produces an authentication failure.
+func (c *Cipher) Encrypt(plaintext, aad []byte) ([]byte, error) {
+	nonce := make([]byte, c.aead.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, fmt.Errorf("nonce read: %w", err)
+	}
+	out := make([]byte, 0, len(nonce)+len(plaintext)+c.aead.Overhead())
+	out = append(out, nonce...)
+	out = c.aead.Seal(out, nonce, plaintext, aad)
+	return out, nil
+}
+
+// Decrypt reverses Encrypt. It returns an error if the AAD does not match
+// the value supplied at encryption time, if the ciphertext is truncated,
+// or if any byte (including the tag) has been modified.
+func (c *Cipher) Decrypt(blob, aad []byte) ([]byte, error) {
+	ns := c.aead.NonceSize()
+	if len(blob) < ns+c.aead.Overhead() {
+		return nil, errors.New("crypto: ciphertext too short")
+	}
+	nonce, ct := blob[:ns], blob[ns:]
+	pt, err := c.aead.Open(nil, nonce, ct, aad)
+	if err != nil {
+		return nil, fmt.Errorf("gcm open: %w", err)
+	}
+	return pt, nil
+}
+
 // Encrypt seals plaintext with AES-256-GCM using key (32 bytes). Output layout:
 //
 //	nonce(12) || ciphertext || tag(16)
@@ -34,50 +90,20 @@ var ErrInvalidKey = errors.New("crypto: master key must be 32 bytes (AES-256)")
 // AAD is required and bound to the ciphertext; supplying a different AAD at
 // Decrypt time produces an authentication failure.
 func Encrypt(key, plaintext, aad []byte) ([]byte, error) {
-	if len(key) != 32 {
-		return nil, ErrInvalidKey
-	}
-	block, err := aes.NewCipher(key)
+	c, err := NewCipher(key)
 	if err != nil {
-		return nil, fmt.Errorf("aes new cipher: %w", err)
+		return nil, err
 	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("gcm new: %w", err)
-	}
-	nonce := make([]byte, aead.NonceSize())
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, fmt.Errorf("nonce read: %w", err)
-	}
-	out := make([]byte, 0, len(nonce)+len(plaintext)+aead.Overhead())
-	out = append(out, nonce...)
-	out = aead.Seal(out, nonce, plaintext, aad)
-	return out, nil
+	return c.Encrypt(plaintext, aad)
 }
 
 // Decrypt reverses Encrypt. It returns an error if the AAD does not match
 // the value supplied at encryption time, if the ciphertext is truncated,
 // or if any byte (including the tag) has been modified.
 func Decrypt(key, blob, aad []byte) ([]byte, error) {
-	if len(key) != 32 {
-		return nil, ErrInvalidKey
-	}
-	block, err := aes.NewCipher(key)
+	c, err := NewCipher(key)
 	if err != nil {
-		return nil, fmt.Errorf("aes new cipher: %w", err)
+		return nil, err
 	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, fmt.Errorf("gcm new: %w", err)
-	}
-	ns := aead.NonceSize()
-	if len(blob) < ns+aead.Overhead() {
-		return nil, errors.New("crypto: ciphertext too short")
-	}
-	nonce, ct := blob[:ns], blob[ns:]
-	pt, err := aead.Open(nil, nonce, ct, aad)
-	if err != nil {
-		return nil, fmt.Errorf("gcm open: %w", err)
-	}
-	return pt, nil
+	return c.Decrypt(blob, aad)
 }

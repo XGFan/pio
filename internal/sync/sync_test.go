@@ -1,15 +1,23 @@
 package sync
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
 	"sort"
 	"strings"
+	stdsync "sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/guofan/pio/internal/crypto"
 	"github.com/guofan/pio/internal/repo"
@@ -519,6 +527,431 @@ func TestLegacyDisplayNameMigratedOnSync(t *testing.T) {
 	if got != "MyRenamedNode" {
 		t.Fatalf("user-renamed name lost: got %q", got)
 	}
+}
+
+func TestDiffFilteredSyncPreservesCiphertextAndAppliesChanges(t *testing.T) {
+	fx := newFixture(t)
+	ctx := context.Background()
+
+	t1 := time.Date(2026, 6, 1, 10, 0, 0, 0, time.UTC)
+	t2 := t1.Add(5 * time.Minute)
+	t3 := t1.Add(10 * time.Minute)
+	now := t1
+	fx.svc.now = func() time.Time { return now }
+
+	pUnchanged := webshare.Proxy{ProxyAddress: "1.1.1.1", Port: 1080, Username: "u1", Password: "p1", CountryCode: "US", CityName: "New York"}
+	pPwdChange := webshare.Proxy{ProxyAddress: "2.2.2.2", Port: 1080, Username: "u2", Password: "p2", CountryCode: "US", CityName: "Dallas"}
+	pLocChange := webshare.Proxy{ProxyAddress: "3.3.3.3", Port: 1080, Username: "u3", Password: "p3", CountryCode: "DE", CityName: "Berlin"}
+	pLegacy := webshare.Proxy{ProxyAddress: "4.4.4.4", Port: 1080, Username: "u4", Password: "p4", CountryCode: "JP", CityName: "Tokyo"}
+	pRotatedOut := webshare.Proxy{ProxyAddress: "5.5.5.5", Port: 1080, Username: "u5", Password: "p5", CountryCode: "GB", CityName: "London"}
+
+	fx.fetcher.proxies = []webshare.Proxy{pUnchanged, pPwdChange, pLocChange, pLegacy, pRotatedOut}
+	if err := fx.svc.SyncKey(ctx, fx.keyID); err != nil {
+		t.Fatalf("initial SyncKey: %v", err)
+	}
+
+	// Insert a manual proxy row with a distinct timestamp to verify source='webshare' guards.
+	manualEnc, err := crypto.Encrypt(fx.masterKey, []byte("manual-pw"), crypto.ColumnAAD(upstreamPasswordAAD))
+	if err != nil {
+		t.Fatal(err)
+	}
+	manualTime := t1.Add(-time.Hour)
+	if _, err := fx.db.ExecContext(ctx, `
+		INSERT INTO upstream_proxies
+			(id, source, source_api_key_id, manual_name, host, port, username, encrypted_password,
+			 protocol, display_name, country_code, city_name, last_seen_at)
+		VALUES ('manual-1', 'manual', NULL, 'MyManual', '9.9.9.9', 1080, 'mu', ?, 'http', 'MyManual', 'US', '', ?)
+	`, manualEnc, manualTime); err != nil {
+		t.Fatalf("insert manual row: %v", err)
+	}
+
+	// Force pLegacy into legacy display name format.
+	idUnchanged := StableID(pUnchanged.ProxyAddress, pUnchanged.Port, pUnchanged.Username)
+	idPwdChange := StableID(pPwdChange.ProxyAddress, pPwdChange.Port, pPwdChange.Username)
+	idLocChange := StableID(pLocChange.ProxyAddress, pLocChange.Port, pLocChange.Username)
+	idLegacy := StableID(pLegacy.ProxyAddress, pLegacy.Port, pLegacy.Username)
+	idRotatedOut := StableID(pRotatedOut.ProxyAddress, pRotatedOut.Port, pRotatedOut.Username)
+
+	if _, err := fx.db.ExecContext(ctx,
+		`UPDATE upstream_proxies SET display_name = ? WHERE id = ?`, "JP-USPremium-01", idLegacy,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	snapshot := func() map[string]struct {
+		encPwd      []byte
+		countryCode string
+		cityName    string
+		displayName string
+		lastSeenAt  time.Time
+	} {
+		rows, err := fx.db.QueryContext(ctx,
+			`SELECT id, encrypted_password, country_code, city_name, display_name, last_seen_at
+			   FROM upstream_proxies WHERE source_api_key_id = ?`, fx.keyID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		m := make(map[string]struct {
+			encPwd      []byte
+			countryCode string
+			cityName    string
+			displayName string
+			lastSeenAt  time.Time
+		})
+		for rows.Next() {
+			var id string
+			var v struct {
+				encPwd      []byte
+				countryCode string
+				cityName    string
+				displayName string
+				lastSeenAt  time.Time
+			}
+			if err := rows.Scan(&id, &v.encPwd, &v.countryCode, &v.cityName, &v.displayName, &v.lastSeenAt); err != nil {
+				t.Fatal(err)
+			}
+			m[id] = v
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+
+	before := snapshot()
+
+	// Sync 2 (t2): unchanged payloads except pLegacy has legacy display_name to migrate.
+	now = t2
+	if err := fx.svc.SyncKey(ctx, fx.keyID); err != nil {
+		t.Fatalf("second SyncKey: %v", err)
+	}
+	afterT2 := snapshot()
+	for id, bRow := range before {
+		aRow, ok := afterT2[id]
+		if !ok {
+			t.Fatalf("row %s missing after unchanged sync", id)
+		}
+		if !aRow.lastSeenAt.Equal(t2) {
+			t.Errorf("row %s last_seen_at = %v, want %v", id, aRow.lastSeenAt, t2)
+		}
+		// Unchanged passwords must NOT be re-encrypted (ciphertext blob stays identical).
+		if !bytes.Equal(aRow.encPwd, bRow.encPwd) {
+			t.Errorf("row %s encrypted_password was re-encrypted despite unchanged password", id)
+		}
+	}
+	if afterT2[idLegacy].displayName != "USPremium-JP-01" {
+		t.Errorf("legacy display_name = %q, want USPremium-JP-01", afterT2[idLegacy].displayName)
+	}
+
+	// Sync 3 (t3): password change on pPwdChange, city+country change on pLocChange,
+	// pRotatedOut removed, pUnchanged & pLegacy untouched.
+	pPwdChange.Password = "p2-rotated"
+	pLocChange.CountryCode = "NL"
+	pLocChange.CityName = "Amsterdam"
+	fx.fetcher.proxies = []webshare.Proxy{pUnchanged, pPwdChange, pLocChange, pLegacy}
+	now = t3
+	if err := fx.svc.SyncKey(ctx, fx.keyID); err != nil {
+		t.Fatalf("third SyncKey: %v", err)
+	}
+	afterT3 := snapshot()
+
+	if _, exists := afterT3[idRotatedOut]; exists {
+		t.Fatalf("rotated-out row %s should have been deleted", idRotatedOut)
+	}
+	if len(afterT3) != 4 {
+		t.Fatalf("got %d rows after rotation, want 4", len(afterT3))
+	}
+	// Unchanged row preserved ciphertext and updated last_seen_at.
+	if !bytes.Equal(afterT3[idUnchanged].encPwd, before[idUnchanged].encPwd) {
+		t.Errorf("unchanged row encrypted_password changed on sync 3")
+	}
+	if !afterT3[idUnchanged].lastSeenAt.Equal(t3) {
+		t.Errorf("unchanged row last_seen_at = %v, want %v", afterT3[idUnchanged].lastSeenAt, t3)
+	}
+	// Password-changed row re-encrypted with new plaintext.
+	if bytes.Equal(afterT3[idPwdChange].encPwd, before[idPwdChange].encPwd) {
+		t.Errorf("password-changed row kept old ciphertext")
+	}
+	gotPwd, err := crypto.Decrypt(fx.masterKey, afterT3[idPwdChange].encPwd, crypto.ColumnAAD(upstreamPasswordAAD))
+	if err != nil || string(gotPwd) != "p2-rotated" {
+		t.Errorf("decrypted changed password = (%q, %v), want (%q, nil)", gotPwd, err, "p2-rotated")
+	}
+	// Location-changed row updated city/country without re-encrypting unchanged password.
+	if afterT3[idLocChange].countryCode != "NL" || afterT3[idLocChange].cityName != "Amsterdam" {
+		t.Errorf("location not updated: cc=%q city=%q", afterT3[idLocChange].countryCode, afterT3[idLocChange].cityName)
+	}
+	if !bytes.Equal(afterT3[idLocChange].encPwd, before[idLocChange].encPwd) {
+		t.Errorf("location-only update re-encrypted unchanged password")
+	}
+	// Manual row must remain untouched.
+	var gotManualTime time.Time
+	if err := fx.db.QueryRowContext(ctx, `SELECT last_seen_at FROM upstream_proxies WHERE id = 'manual-1'`).Scan(&gotManualTime); err != nil {
+		t.Fatalf("manual row missing or unreadable: %v", err)
+	}
+	if !gotManualTime.Equal(manualTime) {
+		t.Errorf("manual row last_seen_at mutated: got %v, want %v", gotManualTime, manualTime)
+	}
+}
+
+func TestSyncKeysConcurrentAndFailureIsolated(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "concurrent.db")
+	db, err := store.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	mk := make([]byte, crypto.MasterKeySize)
+	for i := range mk {
+		mk[i] = byte(i + 1)
+	}
+
+	// Subtest 1: 4 active keys x 3 pages x 30ms/page should finish in ~single-key time (~90ms),
+	// well under sequential time (360ms).
+	t.Run("4 keys sync concurrently", func(t *testing.T) {
+		const numKeys = 4
+		const numPages = 3
+		const pageDelay = 30 * time.Millisecond
+
+		keyIDs := make([]int64, numKeys)
+		for k := range numKeys {
+			id, err := repo.InsertApiKey(ctx, db, mk, fmt.Sprintf("Key%d", k), fmt.Sprintf("sk_conc_%d", k))
+			if err != nil {
+				t.Fatalf("InsertApiKey %d: %v", k, err)
+			}
+			keyIDs[k] = id
+		}
+
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			time.Sleep(pageDelay)
+			token := strings.TrimPrefix(r.Header.Get("Authorization"), "Token ")
+			pageIdx := 0
+			if q := r.URL.Query().Get("page"); q != "" {
+				_, _ = fmt.Sscanf(q, "%d", &pageIdx)
+			}
+			var next *string
+			if pageIdx+1 < numPages {
+				u := fmt.Sprintf("%s/api/v2/proxy/list/?page=%d", srv.URL, pageIdx+1)
+				next = &u
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"next": next,
+				"results": []webshare.Proxy{{
+					ProxyAddress: fmt.Sprintf("10.0.%d.%d", pageIdx+1, len(token)),
+					Port:         1080 + pageIdx,
+					Username:     fmt.Sprintf("%s_p%d", token, pageIdx),
+					Password:     "pw",
+					CountryCode:  "US",
+				}},
+			})
+		}))
+		t.Cleanup(srv.Close)
+
+		svc := NewService(db, mk, func(apiKey string) Fetcher {
+			return webshare.NewForTest(apiKey, srv.Client(), srv.URL)
+		})
+
+		start := time.Now()
+		errs := svc.SyncKeys(ctx, keyIDs, DefaultSyncConcurrency)
+		elapsed := time.Since(start)
+		if len(errs) != 0 {
+			t.Fatalf("SyncKeys errors: %v", errs)
+		}
+		// Sequential minimum would be 4 * 3 * 30ms = 360ms. Concurrent should be ~90-150ms.
+		if elapsed >= 280*time.Millisecond {
+			t.Fatalf("4-key sync took %v, expected concurrent execution < 280ms", elapsed)
+		}
+		for _, id := range keyIDs {
+			if n := rowCount(t, db, id); n != numPages {
+				t.Errorf("key %d rowCount = %d, want %d", id, n, numPages)
+			}
+		}
+	})
+
+	// Subtest 2: One failing key with slow retry backoff does not block healthy keys.
+	t.Run("failing key does not block healthy keys", func(t *testing.T) {
+		db2, err := store.Open(ctx, filepath.Join(t.TempDir(), "isolated.db"))
+		if err != nil {
+			t.Fatalf("store.Open: %v", err)
+		}
+		t.Cleanup(func() { _ = db2.Close() })
+
+		badID, err := repo.InsertApiKey(ctx, db2, mk, "BadKey", "sk_bad")
+		if err != nil {
+			t.Fatal(err)
+		}
+		goodIDs := make([]int64, 3)
+		for i := range goodIDs {
+			id, err := repo.InsertApiKey(ctx, db2, mk, fmt.Sprintf("Good%d", i), fmt.Sprintf("sk_good_%d", i))
+			if err != nil {
+				t.Fatal(err)
+			}
+			goodIDs[i] = id
+		}
+
+		var goodDoneCount atomic.Int32
+		allGoodDone := make(chan struct{})
+		badRelease := make(chan struct{})
+
+		svc := NewService(db2, mk, func(apiKey string) Fetcher {
+			if apiKey == "sk_bad" {
+				return &slowFailFetcher{
+					waitCh: badRelease,
+					err:    errors.New("503 upstream timeout after retries"),
+				}
+			}
+			return &callbackFetcher{
+				proxies: []webshare.Proxy{mkProxy("1.1.1.1", 1080, apiKey, "pw", "US")},
+				onDone: func() {
+					if goodDoneCount.Add(1) == int32(len(goodIDs)) {
+						close(allGoodDone)
+					}
+				},
+			}
+		})
+
+		allIDs := append([]int64{badID}, goodIDs...)
+		doneCh := make(chan map[int64]error, 1)
+		go func() {
+			doneCh <- svc.SyncKeys(ctx, allIDs, DefaultSyncConcurrency)
+		}()
+
+		// All 3 healthy keys must complete while the bad key is still stalled in backoff.
+		select {
+		case <-allGoodDone:
+		case <-time.After(2 * time.Second):
+			close(badRelease)
+			t.Fatal("healthy keys were blocked by failing key")
+		}
+
+		// Now let the failing key finish its simulated retry backoff.
+		close(badRelease)
+		errs := <-doneCh
+		if len(errs) != 1 || errs[badID] == nil {
+			t.Fatalf("SyncKeys errs = %v, want only badID=%d error", errs, badID)
+		}
+
+		keys, err := repo.ListApiKeys(ctx, db2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, k := range keys {
+			if k.ID == badID {
+				if k.LastSyncedAt != nil {
+					t.Errorf("bad key LastSyncedAt should be nil, got %v", k.LastSyncedAt)
+				}
+				if !strings.Contains(k.LastSyncError, "503 upstream timeout") {
+					t.Errorf("bad key LastSyncError = %q, want error recorded", k.LastSyncError)
+				}
+			} else {
+				if k.LastSyncedAt == nil {
+					t.Errorf("healthy key %d LastSyncedAt is nil", k.ID)
+				}
+				if k.LastSyncError != "" {
+					t.Errorf("healthy key %d LastSyncError = %q, want empty", k.ID, k.LastSyncError)
+				}
+			}
+		}
+	})
+}
+
+func TestSyncKeyPerKeyMutexSerializesSameKey(t *testing.T) {
+	fx := newFixture(t)
+	ctx := context.Background()
+
+	var inFlight atomic.Int32
+	var maxInFlight atomic.Int32
+	fx.svc.newFetcher = func(string) Fetcher {
+		return &trackingFetcher{
+			inFlight:    &inFlight,
+			maxInFlight: &maxInFlight,
+			delay:       40 * time.Millisecond,
+			proxies:     []webshare.Proxy{mkProxy("1.1.1.1", 1080, "u1", "p1", "US")},
+		}
+	}
+
+	var wg stdsync.WaitGroup
+	for range 3 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := fx.svc.SyncKey(ctx, fx.keyID); err != nil {
+				t.Errorf("SyncKey: %v", err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	if got := maxInFlight.Load(); got != 1 {
+		t.Fatalf("max concurrent SyncKey calls for same keyID = %d, want 1", got)
+	}
+}
+
+type slowFailFetcher struct {
+	waitCh <-chan struct{}
+	err    error
+}
+
+func (f *slowFailFetcher) ListProxies(ctx context.Context) ([]webshare.Proxy, error) {
+	select {
+	case <-f.waitCh:
+		return nil, f.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+func (f *slowFailFetcher) GetConfig(context.Context) (*webshare.Config, error) {
+	return &webshare.Config{}, nil
+}
+func (f *slowFailFetcher) Replace(context.Context, webshare.ReplaceRequest) (*webshare.ReplaceResult, error) {
+	return &webshare.ReplaceResult{}, nil
+}
+
+type callbackFetcher struct {
+	proxies []webshare.Proxy
+	onDone  func()
+}
+
+func (f *callbackFetcher) ListProxies(ctx context.Context) ([]webshare.Proxy, error) {
+	if f.onDone != nil {
+		defer f.onDone()
+	}
+	return f.proxies, nil
+}
+func (f *callbackFetcher) GetConfig(context.Context) (*webshare.Config, error) {
+	return &webshare.Config{}, nil
+}
+func (f *callbackFetcher) Replace(context.Context, webshare.ReplaceRequest) (*webshare.ReplaceResult, error) {
+	return &webshare.ReplaceResult{}, nil
+}
+
+type trackingFetcher struct {
+	inFlight    *atomic.Int32
+	maxInFlight *atomic.Int32
+	delay       time.Duration
+	proxies     []webshare.Proxy
+}
+
+func (f *trackingFetcher) ListProxies(ctx context.Context) ([]webshare.Proxy, error) {
+	cur := f.inFlight.Add(1)
+	for {
+		prev := f.maxInFlight.Load()
+		if cur <= prev || f.maxInFlight.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	defer f.inFlight.Add(-1)
+	time.Sleep(f.delay)
+	return f.proxies, nil
+}
+func (f *trackingFetcher) GetConfig(context.Context) (*webshare.Config, error) {
+	return &webshare.Config{}, nil
+}
+func (f *trackingFetcher) Replace(context.Context, webshare.ReplaceRequest) (*webshare.ReplaceResult, error) {
+	return &webshare.ReplaceResult{}, nil
 }
 
 // --- test helpers ---
