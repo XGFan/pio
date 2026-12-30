@@ -20,6 +20,8 @@ const state = {
   _uniPwReveal: false,         // view-mode: show plaintext instead of dots
   _uniPwDraft: '',             // working copy while editing
   _uniPwInput: null,           // live input node (for focus/caret restore)
+  _uniPwRevealBtn: null,       // live Show/Hide button node (for focus restore)
+  _uniPwFocusTarget: null,     // 'input' | 'reveal' | null for post-render focus
 
   // System-settings baseline for dirty tracking. JSON of the 3 editable fields
   // captured on each refresh; Start is gated until edits are Applied.
@@ -118,19 +120,26 @@ function settingsFingerprint(s) {
 const $app = document.getElementById('app');
 
 function render() {
+  const hadUniPwInputFocus = !!(state._uniPwInput && document.activeElement === state._uniPwInput);
+  const focusTarget = state._uniPwFocusTarget;
+  state._uniPwFocusTarget = null;
+
   $app.innerHTML = '';
   $app.appendChild(el('div', { class: 'config-row' }, systemSection(), subscriptionSection()));
   $app.appendChild(webshareSection());
   $app.appendChild(manualProxiesSection());
   $app.appendChild(usersSection());
 
-  // After a render while editing the universal password, restore focus + caret
-  // to its input so an explicit render() (e.g. toggling reveal) is non-destructive.
-  if (state._uniPwEditing && state._uniPwInput) {
+  // Restore focus to the universal password input only when entering edit mode
+  // or when it already held focus prior to render, and restore focus to the
+  // Show/Hide button after toggling reveal.
+  if (state._uniPwEditing && state._uniPwInput && (focusTarget === 'input' || hadUniPwInputFocus)) {
     const inp = state._uniPwInput;
     inp.focus();
     const len = inp.value.length;
     try { inp.setSelectionRange(len, len); } catch (_) {}
+  } else if (!state._uniPwEditing && state._uniPwRevealBtn && focusTarget === 'reveal') {
+    state._uniPwRevealBtn.focus();
   }
 }
 
@@ -380,7 +389,10 @@ function openManualProxyModal(existing) {
         el('div', { class: 'field' }, el('label', {}, 'Username (optional)'), usernameInput),
         el('div', { class: 'field' }, el('label', {}, 'Password (optional)'), passwordInput),
         el('div', { class: 'field' },
-          el('label', {}, 'Supported SOCKS5 commands', infoTip('What this upstream itself supports. Clients routed to it may use these; others get "command not supported". SOCKS5 only.')),
+          el('div', { class: 'label-row' },
+            el('label', {}, 'Supported SOCKS5 commands'),
+            infoTip('What this upstream itself supports. Clients routed to it may use these; others get "command not supported". SOCKS5 only.'),
+          ),
           el('div', { class: 'checkbox-group' }, udpLabel, bindLabel),
         ),
         errEl,
@@ -481,13 +493,13 @@ function universalPasswordRow() {
 
   // The input value: draft while editing, otherwise the fetched value.
   const input = inputEl({
+    id: 'universal-password-input',
     type: editing ? 'text' : (state._uniPwReveal ? 'text' : 'password'),
     value: editing ? state._uniPwDraft : state.universalPassword,
     placeholder: (!isSet && !editing) ? 'not set — click to set' : '',
     readonly: editing ? null : '',
     oninput: editing ? (e) => { state._uniPwDraft = e.target.value; } : null,
     onfocus: !editing ? () => beginEditUniversalPassword() : null,
-    onblur: editing ? () => discardEditUniversalPassword() : null,
     onkeydown: editing ? (e) => {
       if (e.isComposing) return;
       if (e.key === 'Enter') applyUniversalPassword();
@@ -496,26 +508,46 @@ function universalPasswordRow() {
   });
   // Track the live input node so render() can restore focus + caret while editing.
   state._uniPwInput = input;
+  state._uniPwRevealBtn = null;
 
-  // The action button: "Apply" while editing; "Show" reveals in view mode (only
-  // when a password is set). Bound via onmousedown+preventDefault so the click
-  // lands before the input's blur discards the draft.
+  // The action button: "Apply" while editing; "Show"/"Hide" toggles plaintext in
+  // view mode (only when a password is set). Apply keeps mousedown preventDefault
+  // so WebKit/Safari clicks don't fire focusout with relatedTarget === null before
+  // onclick runs.
   let actionBtn = null;
   if (editing) {
     actionBtn = el('button', {
-      onmousedown: (e) => { e.preventDefault(); applyUniversalPassword(); },
+      type: 'button',
+      onmousedown: (e) => { e.preventDefault(); },
+      onclick: () => applyUniversalPassword(),
+      onkeydown: (e) => {
+        if (e.key === 'Escape') discardEditUniversalPassword();
+      },
     }, 'Apply');
   } else if (isSet) {
     actionBtn = el('button', {
+      type: 'button',
       class: 'subtle',
-      onmousedown: (e) => { e.preventDefault(); state._uniPwReveal = !state._uniPwReveal; render(); },
+      'aria-pressed': String(state._uniPwReveal),
+      'aria-label': state._uniPwReveal ? 'Hide universal password' : 'Show universal password',
+      onclick: () => {
+        state._uniPwReveal = !state._uniPwReveal;
+        state._uniPwFocusTarget = 'reveal';
+        render();
+      },
     }, state._uniPwReveal ? 'Hide' : 'Show');
+    state._uniPwRevealBtn = actionBtn;
   }
 
-  return el('div', { class: 'row aligned' },
+  const row = el('div', {
+    class: 'row aligned',
+    onfocusout: editing ? (e) => {
+      if (!row.contains(e.relatedTarget)) discardEditUniversalPassword();
+    } : null,
+  },
     el('div', { class: 'field' },
-      el('label', {},
-        'Universal password',
+      el('div', { class: 'label-row' },
+        el('label', { for: 'universal-password-input' }, 'Universal password'),
         infoTip('When set, a client can connect using a proxy’s display name as the username and this password to route through that proxy — no dedicated per-proxy user needed.'),
         el('span', { class: 'tag ' + (isSet ? 'tag-on' : 'tag-off') },
           isSet ? 'set' : 'not set'),
@@ -525,6 +557,7 @@ function universalPasswordRow() {
     el('div', { class: 'grow' }),
     actionBtn,
   );
+  return row;
 }
 
 function subscriptionSection() {
@@ -544,25 +577,28 @@ function subscriptionSection() {
   return el('section', {},
     el('div', { class: 'config-head' },
       el('h2', { class: 'caps' }, 'Subscription'),
-      el('label', { class: 'toggle' + (hasUniversal ? '' : ' disabled') },
-        inputEl({
-          type: 'checkbox',
-          checked: s.subscription_enabled ? '' : null,
-          disabled: hasUniversal ? null : '',
-          onchange: (e) => { s.subscription_enabled = e.target.checked; },
-        }),
-        el('span', { class: 'slider' }),
-        'Enable',
+      el('div', { class: 'toggle-row' },
+        el('label', { class: 'toggle' + (hasUniversal ? '' : ' disabled') },
+          inputEl({
+            type: 'checkbox',
+            checked: s.subscription_enabled ? '' : null,
+            disabled: hasUniversal ? null : '',
+            onchange: (e) => { s.subscription_enabled = e.target.checked; },
+          }),
+          el('span', { class: 'slider' }),
+          'Enable',
+        ),
         infoTip(enableTip),
       ),
     ),
     card(
       el('div', { class: 'field' },
-        el('label', {},
-          'Subscription host',
+        el('div', { class: 'label-row' },
+          el('label', { for: 'subscription-host-input' }, 'Subscription host'),
           infoTip('The public ip or domain clients use to reach the proxy. It fills the host:port of every generated subscription line.'),
         ),
         inputEl({
+          id: 'subscription-host-input',
           class: 'mono',
           value: s.subscription_host,
           placeholder: 'e.g. 192.168.2.241 or proxy.example.com',
@@ -1045,10 +1081,11 @@ function beginEditUniversalPassword() {
   state._uniPwEditing = true;
   state._uniPwReveal = false;
   state._uniPwDraft = state.universalPassword;
+  state._uniPwFocusTarget = 'input';
   render();
 }
 
-// discardEditUniversalPassword exits edit mode without saving (blur / click-out),
+// discardEditUniversalPassword exits edit mode without saving (focusout / Escape),
 // dropping the draft and re-masking.
 function discardEditUniversalPassword() {
   if (!state._uniPwEditing) return;
@@ -1059,8 +1096,9 @@ function discardEditUniversalPassword() {
 }
 
 // applyUniversalPassword persists the draft (empty string clears it), then
-// refetches and leaves edit mode. Bound via onmousedown so it beats the blur race.
+// refetches and leaves edit mode.
 async function applyUniversalPassword() {
+  if (!state._uniPwEditing) return;
   const draft = state._uniPwDraft;
   state._uniPwEditing = false;
   state._uniPwReveal = false;
@@ -1438,17 +1476,61 @@ function mountModal(root, backdrop) {
   return close;
 }
 
-// infoTip renders a small info icon that reveals a help bubble on hover or
-// click. Used next to field labels so explanatory text doesn't have to live
-// in placeholders.
+// infoTip renders a native disclosure button next to field labels that reveals
+// a help bubble on hover or activation (click / Enter / Space) and dismisses on
+// Escape, outside click, or focus leaving the wrapper.
+let infoTipSeq = 0;
+
+function closeAllInfoTips(except) {
+  for (const tip of document.querySelectorAll('.info-tip.open')) {
+    if (tip === except) continue;
+    tip.classList.remove('open');
+    const btn = tip.querySelector('.info-tip-btn');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+  }
+}
+
 function infoTip(text) {
-  return el('span', {
+  const id = 'info-tip-' + (++infoTipSeq);
+  const ico = icon('info', 14);
+  ico.setAttribute('aria-hidden', 'true');
+
+  const btn = el('button', {
+    type: 'button',
+    class: 'info-tip-btn',
+    'aria-expanded': 'false',
+    'aria-controls': id,
+    'aria-label': 'More information',
+    onclick: (e) => {
+      e.stopPropagation();
+      const isOpen = wrap.classList.contains('open');
+      closeAllInfoTips(wrap);
+      if (isOpen) {
+        wrap.classList.remove('open');
+        btn.setAttribute('aria-expanded', 'false');
+        if (wrap.matches(':hover')) wrap.classList.add('dismissed');
+      } else {
+        wrap.classList.remove('dismissed');
+        wrap.classList.add('open');
+        btn.setAttribute('aria-expanded', 'true');
+      }
+    },
+  }, ico);
+
+  const bubble = el('span', { class: 'info-bubble', id, role: 'tooltip' }, text);
+
+  const wrap = el('span', {
     class: 'info-tip',
-    tabindex: '0',
-    role: 'button',
-    'aria-label': text,
-    onclick: (e) => { e.preventDefault(); e.stopPropagation(); e.currentTarget.classList.toggle('open'); },
-  }, icon('info', 14), el('span', { class: 'info-bubble' }, text));
+    onmouseleave: () => { wrap.classList.remove('dismissed'); },
+    onfocusout: (e) => {
+      if (!wrap.contains(e.relatedTarget)) {
+        wrap.classList.remove('open');
+        btn.setAttribute('aria-expanded', 'false');
+      }
+    },
+  }, btn, bubble);
+
+  return wrap;
 }
 
 function inputEl(attrs) {
@@ -1517,6 +1599,34 @@ function initTheme() {
 // --- Boot ---
 
 initTheme();
+
+// Singleton document-level dismissal listeners for infoTip popovers so full
+// re-renders never accumulate duplicate listeners.
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Escape') return;
+  let handled = false;
+  for (const tip of document.querySelectorAll('.info-tip.open')) {
+    tip.classList.remove('open');
+    const btn = tip.querySelector('.info-tip-btn');
+    if (btn) btn.setAttribute('aria-expanded', 'false');
+    handled = true;
+  }
+  for (const tip of document.querySelectorAll('.info-tip:hover')) {
+    tip.classList.add('dismissed');
+    handled = true;
+  }
+  if (handled) e.stopImmediatePropagation();
+});
+
+document.addEventListener('click', (e) => {
+  for (const tip of document.querySelectorAll('.info-tip.open')) {
+    if (!tip.contains(e.target)) {
+      tip.classList.remove('open');
+      const btn = tip.querySelector('.info-tip-btn');
+      if (btn) btn.setAttribute('aria-expanded', 'false');
+    }
+  }
+});
 
 document.getElementById('refresh-btn').addEventListener('click', () => refreshAll());
 
