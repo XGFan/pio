@@ -154,17 +154,20 @@ func TestUpdateManualProxy_RenameAndKeepPassword(t *testing.T) {
 	ctx := context.Background()
 
 	id, err := repo.InsertManualProxy(ctx, db.DB, mk, repo.ManualProxyInput{
-		Name: "before", Host: "h", Port: 80, Protocol: repo.ProtocolHTTP,
+		Name: "before", Host: "h", Port: 80, Protocol: repo.ProtocolSOCKS5,
 		Username: "u", Password: "p",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	// Empty password should preserve existing ciphertext.
+	// Metadata-only edits (name, username, capability flags) with an empty
+	// password must preserve the existing ciphertext when host/port/protocol
+	// are unchanged.
+	yes := true
 	if err := repo.UpdateManualProxy(ctx, db.DB, mk, id, repo.ManualProxyInput{
-		Name: "after", Host: "h2", Port: 81, Protocol: repo.ProtocolHTTPS,
-		Username: "u2", Password: "",
+		Name: "after", Host: "h", Port: 80, Protocol: repo.ProtocolSOCKS5,
+		Username: "u2", Password: "", UDPSupported: &yes, BindSupported: &yes,
 	}); err != nil {
 		t.Fatalf("update: %v", err)
 	}
@@ -174,12 +177,154 @@ func TestUpdateManualProxy_RenameAndKeepPassword(t *testing.T) {
 		t.Fatal(err)
 	}
 	row := all[id]
-	if row.ManualName != "after" || row.Host != "h2" || row.Port != 81 ||
-		row.Protocol != repo.ProtocolHTTPS || row.Username != "u2" {
+	if row.ManualName != "after" || row.Host != "h" || row.Port != 80 ||
+		row.Protocol != repo.ProtocolSOCKS5 || row.Username != "u2" ||
+		!row.UDPSupported || !row.BindSupported {
 		t.Errorf("update fields not applied: %+v", row.UpstreamProxy)
 	}
 	if row.Password != "p" {
 		t.Errorf("password should be preserved, got %q", row.Password)
+	}
+}
+
+func TestUpdateManualProxy_EndpointChangeRequiresPassword(t *testing.T) {
+	db := store.MustOpenInMemoryTest(t)
+	mk := mustKey(t)
+	ctx := context.Background()
+
+	id, err := repo.InsertManualProxy(ctx, db.DB, mk, repo.ManualProxyInput{
+		Name: "auth-proxy", Host: "10.0.0.1", Port: 8080, Protocol: repo.ProtocolHTTP,
+		Username: "alice", Password: "secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		label string
+		in    repo.ManualProxyInput
+	}{
+		{
+			label: "host change",
+			in: repo.ManualProxyInput{
+				Name: "auth-proxy", Host: "10.0.0.2", Port: 8080, Protocol: repo.ProtocolHTTP,
+				Username: "alice", Password: "",
+			},
+		},
+		{
+			label: "port change",
+			in: repo.ManualProxyInput{
+				Name: "auth-proxy", Host: "10.0.0.1", Port: 9090, Protocol: repo.ProtocolHTTP,
+				Username: "alice", Password: "",
+			},
+		},
+		{
+			label: "protocol change",
+			in: repo.ManualProxyInput{
+				Name: "auth-proxy", Host: "10.0.0.1", Port: 8080, Protocol: repo.ProtocolHTTPS,
+				Username: "alice", Password: "",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.label, func(t *testing.T) {
+			err := repo.UpdateManualProxy(ctx, db.DB, mk, id, tc.in)
+			if !errors.Is(err, repo.ErrInvalidManualProxy) {
+				t.Fatalf("%s: expected ErrInvalidManualProxy, got %v", tc.label, err)
+			}
+			// Row must remain untouched after rejection.
+			cur, err := repo.GetUpstream(ctx, db.DB, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cur.Host != "10.0.0.1" || cur.Port != 8080 || cur.Protocol != repo.ProtocolHTTP {
+				t.Fatalf("%s: row mutated on rejected edit: %+v", tc.label, cur)
+			}
+		})
+	}
+
+	// Supplying the password allows the endpoint change and updates the secret.
+	if err := repo.UpdateManualProxy(ctx, db.DB, mk, id, repo.ManualProxyInput{
+		Name: "auth-proxy", Host: "10.0.0.2", Port: 9090, Protocol: repo.ProtocolHTTPS,
+		Username: "alice", Password: "new-secret",
+	}); err != nil {
+		t.Fatalf("endpoint change with password: %v", err)
+	}
+	all, err := repo.ListAllResolvedUpstreams(ctx, db.DB, mk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := all[id]; got.Host != "10.0.0.2" || got.Port != 9090 || got.Protocol != repo.ProtocolHTTPS || got.Password != "new-secret" {
+		t.Fatalf("updated row mismatch: %+v", got)
+	}
+}
+
+func TestUpdateManualProxy_EndpointChangeAllowedWithoutStoredPassword(t *testing.T) {
+	db := store.MustOpenInMemoryTest(t)
+	mk := mustKey(t)
+	ctx := context.Background()
+
+	id, err := repo.InsertManualProxy(ctx, db.DB, mk, repo.ManualProxyInput{
+		Name: "no-pass", Host: "10.0.0.1", Port: 8080, Protocol: repo.ProtocolHTTP,
+		Username: "user-only", Password: "",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := repo.UpdateManualProxy(ctx, db.DB, mk, id, repo.ManualProxyInput{
+		Name: "no-pass", Host: "10.0.0.2", Port: 9090, Protocol: repo.ProtocolSOCKS5,
+		Username: "user-only", Password: "",
+	}); err != nil {
+		t.Fatalf("endpoint change without stored password should succeed: %v", err)
+	}
+	all, err := repo.ListAllResolvedUpstreams(ctx, db.DB, mk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := all[id]; got.Host != "10.0.0.2" || got.Port != 9090 || got.Protocol != repo.ProtocolSOCKS5 || got.Password != "" {
+		t.Fatalf("updated row mismatch: %+v", got)
+	}
+}
+
+func TestUpdateManualProxy_ClearUsernameClearsEncryptedPassword(t *testing.T) {
+	db := store.MustOpenInMemoryTest(t)
+	mk := mustKey(t)
+	ctx := context.Background()
+
+	id, err := repo.InsertManualProxy(ctx, db.DB, mk, repo.ManualProxyInput{
+		Name: "clear-auth", Host: "10.0.0.1", Port: 8080, Protocol: repo.ProtocolHTTP,
+		Username: "alice", Password: "secret",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := repo.UpdateManualProxy(ctx, db.DB, mk, id, repo.ManualProxyInput{
+		Name: "clear-auth", Host: "10.0.0.1", Port: 8080, Protocol: repo.ProtocolHTTP,
+		Username: "", Password: "",
+	}); err != nil {
+		t.Fatalf("clearing username failed: %v", err)
+	}
+
+	cur, err := repo.GetUpstream(ctx, db.DB, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cur.Username != "" {
+		t.Errorf("username = %q, want empty", cur.Username)
+	}
+	if len(cur.EncryptedPassword) != 0 {
+		t.Errorf("encrypted_password len = %d, want 0", len(cur.EncryptedPassword))
+	}
+
+	all, err := repo.ListAllResolvedUpstreams(ctx, db.DB, mk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if all[id].Password != "" {
+		t.Errorf("resolved password = %q, want empty", all[id].Password)
 	}
 }
 

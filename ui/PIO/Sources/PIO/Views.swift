@@ -567,6 +567,11 @@ struct ManualProxyEditor: View {
 
     var isEdit: Bool { existing != nil }
 
+    private var endpointChanged: Bool {
+        guard let mp = existing else { return false }
+        return host != mp.host || Int(port) != mp.port || proto != mp.protocol_
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(isEdit ? "Edit Manual Proxy" : "Add Manual Proxy").font(.headline)
@@ -581,7 +586,19 @@ struct ManualProxyEditor: View {
                 }
             }
             TextField("Username (optional)", text: $username)
-            SecureField(isEdit ? "Password (leave blank to keep current)" : "Password (optional)", text: $password)
+            SecureField(
+                isEdit
+                    ? (endpointChanged && !username.isEmpty
+                        ? "Re-enter password for new endpoint"
+                        : "Password (leave blank to keep current)")
+                    : "Password (optional)",
+                text: $password
+            )
+            if isEdit && endpointChanged && !username.isEmpty {
+                Text("Re-enter the password when changing host, port, or protocol.")
+                    .foregroundStyle(.secondary)
+                    .font(.caption)
+            }
             if let errorText {
                 Text(errorText).foregroundStyle(.red).font(.caption)
             }

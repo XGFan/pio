@@ -351,7 +351,8 @@ func (s *Server) listUpstreams(w http.ResponseWriter, r *http.Request) {
 }
 
 // manualProxyInput is the wire shape for POST/PATCH /api/v1/manual-proxies.
-// All fields are required on POST; PATCH treats empty Password as "keep".
+// All fields are required on POST; PATCH treats empty Password as "keep" only
+// when Host, Port, and Protocol are unchanged and Username is non-empty.
 type manualProxyInput struct {
 	Name     string `json:"name"`
 	Host     string `json:"host"`

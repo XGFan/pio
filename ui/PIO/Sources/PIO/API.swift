@@ -299,6 +299,11 @@ final class APIClient {
                 throw APIError.manualNameInUse
             }
         }
+        if http.statusCode == 400,
+           let body = try? decoder.decode([String: String].self, from: respData),
+           let msg = body["error"], !msg.isEmpty {
+            throw APIError.status(http.statusCode, msg)
+        }
         throw APIError.status(http.statusCode, String(data: respData, encoding: .utf8) ?? "")
     }
 

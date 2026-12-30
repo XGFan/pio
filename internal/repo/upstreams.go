@@ -388,7 +388,11 @@ var ErrInvalidManualProxy = errors.New("repo: invalid manual proxy input")
 var ErrUpstreamNotManual = errors.New("repo: upstream is not manual")
 
 // ManualProxyInput is the field bag both Insert and Update consume.
-// For Update, an empty Password means "leave existing password unchanged".
+// For Update, an empty Password keeps the existing password only when
+// Host, Port, and Protocol are unchanged and Username is non-empty;
+// changing any endpoint field while a password is stored requires
+// re-entering Password, and clearing both Username and Password clears
+// the stored ciphertext.
 type ManualProxyInput struct {
 	Name     string
 	Host     string
@@ -487,13 +491,17 @@ func InsertManualProxy(ctx context.Context, db *sql.DB, masterKey []byte, in Man
 }
 
 // UpdateManualProxy rewrites every field on a source='manual' row. An
-// empty Password means "keep existing"; the caller fills any field it
-// wants to preserve from the current row first.
+// empty Password keeps the existing ciphertext only when Host, Port, and
+// Protocol are unchanged and Username is non-empty; changing any endpoint
+// field while an encrypted password is stored requires re-entering Password
+// so credentials cannot be redirected to a different endpoint. Clearing both
+// Username and Password clears encrypted_password.
 func UpdateManualProxy(ctx context.Context, db *sql.DB, masterKey []byte, id string, in ManualProxyInput) error {
 	if err := in.validate(); err != nil {
 		return err
 	}
-	// Fetch the current row to (a) confirm it's manual, (b) preserve the
+	// Fetch the current row to (a) confirm it's manual, (b) enforce
+	// credential re-entry on endpoint changes, and (c) preserve the
 	// password ciphertext when the caller passes the empty sentinel.
 	cur, err := GetUpstream(ctx, db, id)
 	if err != nil {
@@ -516,17 +524,25 @@ func UpdateManualProxy(ctx context.Context, db *sql.DB, masterKey []byte, id str
 		udp, bind = false, false
 	}
 
+	endpointChanged := in.Host != cur.Host || in.Port != cur.Port || in.Protocol != cur.Protocol
+
 	enc := cur.EncryptedPassword
 	if enc == nil {
 		// Defensive — scan can yield nil for zero-length BLOBs depending on
 		// driver behavior. encrypted_password is NOT NULL, so coerce to X''.
 		enc = []byte{}
 	}
-	if in.Password != "" {
+	if in.Username == "" && in.Password == "" {
+		// Removing authentication must clear any stored ciphertext rather than
+		// leaving stale bytes in SQLite.
+		enc = []byte{}
+	} else if in.Password != "" {
 		enc, err = crypto.Encrypt(masterKey, []byte(in.Password), crypto.ColumnAAD(upstreamPasswordAAD))
 		if err != nil {
 			return fmt.Errorf("encrypt password: %w", err)
 		}
+	} else if endpointChanged && len(cur.EncryptedPassword) > 0 {
+		return fmt.Errorf("%w: password must be re-entered when changing host, port, or protocol", ErrInvalidManualProxy)
 	}
 
 	_, err = db.ExecContext(ctx, `

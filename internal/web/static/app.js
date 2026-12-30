@@ -281,6 +281,34 @@ function openManualProxyModal(existing) {
     type: 'password',
     placeholder: isEdit ? 'leave blank to keep current password' : '',
   });
+  const passwordHintEl = isEdit ? el('div', { class: 'muted field-hint' },
+    'Leave blank to keep the current password. Changing host, port, or protocol requires re-entering it.') : null;
+  const syncPasswordHint = () => {
+    if (!isEdit) return;
+    const endpointChanged =
+      hostInput.value.trim() !== existing.host ||
+      parseInt(portInput.value || '0', 10) !== existing.port ||
+      protocolSelect.value !== existing.protocol;
+    if (!usernameInput.value) {
+      passwordInput.placeholder = '';
+      passwordHintEl.textContent = existing.username
+        ? 'Clearing username removes any stored password.'
+        : 'Optional — requires a username.';
+    } else if (endpointChanged) {
+      passwordInput.placeholder = 're-enter password for new endpoint';
+      passwordHintEl.textContent = 'Host, port, or protocol changed — re-enter the password if one is stored.';
+    } else {
+      passwordInput.placeholder = 'leave blank to keep current password';
+      passwordHintEl.textContent = 'Leave blank to keep the current password. Changing host, port, or protocol requires re-entering it.';
+    }
+  };
+  if (isEdit) {
+    hostInput.addEventListener('input', syncPasswordHint);
+    portInput.addEventListener('input', syncPasswordHint);
+    protocolSelect.addEventListener('change', syncPasswordHint);
+    usernameInput.addEventListener('input', syncPasswordHint);
+    syncPasswordHint();
+  }
   const errEl = el('div', { class: 'banner error', style: 'display:none' });
   const submitBtn = el('button', { class: 'primary' }, isEdit ? 'Save' : 'Add');
 
@@ -359,6 +387,9 @@ function openManualProxyModal(existing) {
         showErr(`Name "${payload.name}" is already used by another manual proxy.`);
       } else {
         showErr(e.message);
+        if (e.status === 400 && /password/i.test(e.message)) {
+          passwordInput.focus();
+        }
       }
       submitBtn.disabled = false;
       submitBtn.textContent = isEdit ? 'Save' : 'Add';
@@ -378,7 +409,7 @@ function openManualProxyModal(existing) {
           el('div', { class: 'field' }, el('label', {}, 'Protocol'), selectWrap(protocolSelect)),
         ),
         el('div', { class: 'field' }, el('label', {}, 'Username (optional)'), usernameInput),
-        el('div', { class: 'field' }, el('label', {}, 'Password (optional)'), passwordInput),
+        el('div', { class: 'field' }, el('label', {}, 'Password (optional)'), passwordInput, passwordHintEl),
         el('div', { class: 'field' },
           el('label', {}, 'Supported SOCKS5 commands', infoTip('What this upstream itself supports. Clients routed to it may use these; others get "command not supported". SOCKS5 only.')),
           el('div', { class: 'checkbox-group' }, udpLabel, bindLabel),
