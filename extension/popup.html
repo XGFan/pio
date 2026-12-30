@@ -14,32 +14,34 @@
       <span id="status-pill" class="pill pill-direct">Off</span>
     </header>
 
-    <!-- Active state: which proxy is in effect, plus a one-click Disable. -->
-    <section class="active-bar">
-      <div class="active-info">
-        <span class="active-label">Current</span>
-        <span id="active-name" class="active-name">Disabled</span>
-      </div>
-      <button id="btn-direct" class="btn btn-ghost" type="button" hidden>Disable</button>
-    </section>
+    <main>
+      <!-- Active state: which proxy is in effect, plus a one-click Disable. -->
+      <section class="active-bar">
+        <div class="active-info">
+          <span class="active-label">Current</span>
+          <span id="active-name" class="active-name">Disabled</span>
+        </div>
+        <button id="btn-direct" class="btn btn-ghost" type="button" hidden>Disable</button>
+      </section>
 
-    <!-- Single subscription URL: this field adds it, or replaces the existing one. -->
-    <section class="sub-form">
-      <label class="sub-label" for="sub-url">Subscription URL</label>
-      <form id="add-form" autocomplete="off">
-        <input
-          id="sub-url"
-          class="input"
-          type="url"
-          placeholder="https://…/subscription?password=…"
-          required
-        />
-        <button class="btn btn-primary" type="submit">Save</button>
-      </form>
-      <p id="add-error" class="error" hidden></p>
-    </section>
+      <!-- Single subscription URL: this field adds it, or replaces the existing one. -->
+      <section class="sub-form">
+        <label class="sub-label" for="sub-url">Subscription URL</label>
+        <form id="add-form" autocomplete="off">
+          <input
+            id="sub-url"
+            class="input"
+            type="url"
+            placeholder="https://…/subscription?password=…"
+            required
+          />
+          <button class="btn btn-primary" type="submit">Save</button>
+        </form>
+        <p id="add-error" class="error" hidden></p>
+      </section>
 
-    <main id="subs" class="subs"></main>
+      <div id="subs" class="subs"></div>
+    </main>
 
     <template id="proxy-template">
       <li class="proxy" data-proxy>

@@ -271,6 +271,7 @@ label {
   padding-inline: var(--joy-page-gutter);
 }
 .brand {
+  margin: 0;
   font-size: var(--joy-title);
   font-weight: var(--joy-title-weight);
   line-height: var(--joy-title-leading);
