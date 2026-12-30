@@ -134,71 +134,11 @@ func (c *Core) SwapUserMapping(ctx context.Context, username string, newUpstream
 // mapping is now Broken because the upstream was removed by the sync. Phase 4
 // listeners hook this to close those users' active connections.
 func (c *Core) RebuildAfterSync(ctx context.Context, onMappingBroken func(username, oldUpstreamID string)) error {
-	c.mappingChangeMu.Lock()
-	defer c.mappingChangeMu.Unlock()
-
-	cur := c.Snapshot()
-	upstreams, err := repo.ListAllResolvedUpstreams(ctx, c.db, c.masterKey)
-	if err != nil {
-		return fmt.Errorf("list upstreams: %w", err)
-	}
-
-	newUsers := make(map[string]*ResolvedUser, len(cur.Users))
-	var nowBroken []brokenInfo
-	for username, ru := range cur.Users {
-		wasBroken := ru.Broken
-		nru := &ResolvedUser{
-			Username:      ru.Username,
-			PasswordPlain: ru.PasswordPlain,
-			Broken:        false,
-			CancelGroup:   ru.CancelGroup, // keep — only swap CG for users whose mapping CHANGES
-			RuleSpecs:     ru.RuleSpecs,
-			Rules:         resolveRules(ru.RuleSpecs, upstreams),
-		}
-		if ru.UpstreamID != "" {
-			nru.UpstreamID = ru.UpstreamID
-			if up, ok := upstreams[ru.UpstreamID]; ok {
-				nru.Upstream = &up.UpstreamProxy
-				nru.UpstreamPwd = up.Password
-			} else {
-				nru.Broken = true
-			}
-		} else {
-			nru.Broken = true
-		}
-		if nru.Broken && !wasBroken {
-			// New brokenness; need to cancel any in-flight conns under
-			// the old (username, upstream) pair.
-			nru.CancelGroup = NewCancelGroup()
-			nowBroken = append(nowBroken, brokenInfo{username: username, oldUpstreamID: ru.UpstreamID})
-		}
-		newUsers[username] = nru
-	}
-
-	next := &RoutingState{
-		Users:     newUsers,
-		Upstreams: upstreams,
-		// Rebuild the display-name index from the freshly-synced upstreams
-		// (display names may have changed). The universal password itself is
-		// unchanged by a sync, so carry it over.
-		ByDisplayName: buildDisplayNameRoutes(upstreams),
-		UniversalPwd:  cur.UniversalPwd,
-		Version:       cur.Version + 1,
-		BuiltAt:       time.Now().UTC(),
-	}
-	c.Swap(next)
-
-	// Outside both locks: cancel old CancelGroups for users that became Broken.
-	if onMappingBroken != nil {
-		for _, b := range nowBroken {
-			// Use the OLD ResolvedUser to access its old CancelGroup.
-			if oldRU, ok := cur.Users[b.username]; ok && oldRU.CancelGroup != nil {
-				oldRU.CancelGroup.Cancel()
-			}
-			onMappingBroken(b.username, b.oldUpstreamID)
-		}
-	}
-	return nil
+	return c.rebuildSnapshot(
+		ctx,
+		func(oldRU, newRU *ResolvedUser) bool { return newRU.Broken && !oldRU.Broken },
+		onMappingBroken,
+	)
 }
 
 type brokenInfo struct {
@@ -223,6 +163,22 @@ func (c *Core) RebuildForUpstreamChange(ctx context.Context, changedID string, o
 	if changedID == "" {
 		return fmt.Errorf("routing: RebuildForUpstreamChange requires a non-empty upstream id")
 	}
+	return c.rebuildSnapshot(
+		ctx,
+		func(oldRU, _ *ResolvedUser) bool { return oldRU.UpstreamID == changedID },
+		onUpstreamChanged,
+	)
+}
+
+// rebuildSnapshot reloads all upstreams from SQLite, rebuilds every user's
+// resolved mapping and rule targets into a fresh RoutingState, swaps it in,
+// and cancels/notifies any user whose CancelGroup rotated according to
+// shouldRotate.
+func (c *Core) rebuildSnapshot(
+	ctx context.Context,
+	shouldRotate func(oldRU, newRU *ResolvedUser) bool,
+	onRotated func(username, oldUpstreamID string),
+) error {
 	c.mappingChangeMu.Lock()
 	defer c.mappingChangeMu.Unlock()
 
@@ -253,10 +209,7 @@ func (c *Core) RebuildForUpstreamChange(ctx context.Context, changedID string, o
 		} else {
 			nru.Broken = true
 		}
-		// If this user maps to the changed upstream, rotate the CG so any
-		// active bridges using the old upstream tuple get torn down even
-		// when the row still exists (the common edit-in-place path).
-		if ru.UpstreamID == changedID {
+		if shouldRotate(ru, nru) {
 			nru.CancelGroup = NewCancelGroup()
 			rotated = append(rotated, brokenInfo{username: username, oldUpstreamID: ru.UpstreamID})
 		}
@@ -266,8 +219,9 @@ func (c *Core) RebuildForUpstreamChange(ctx context.Context, changedID string, o
 	next := &RoutingState{
 		Users:     newUsers,
 		Upstreams: upstreams,
-		// The edited upstream may have changed its display name or identity
-		// tuple — rebuild the index from the fresh upstreams.
+		// Rebuild the display-name index from the freshly-loaded upstreams
+		// (display names or identity tuples may have changed). The universal
+		// password itself is unchanged, so carry it over.
 		ByDisplayName: buildDisplayNameRoutes(upstreams),
 		UniversalPwd:  cur.UniversalPwd,
 		Version:       cur.Version + 1,
@@ -275,14 +229,13 @@ func (c *Core) RebuildForUpstreamChange(ctx context.Context, changedID string, o
 	}
 	c.Swap(next)
 
-	// Cancel old CG outside locks; the listener callback closes the
-	// active connections registered under the old (user, upstream) tuple.
-	if onUpstreamChanged != nil {
+	// Cancel old CancelGroups for rotated users and invoke listener callback.
+	if onRotated != nil {
 		for _, r := range rotated {
 			if oldRU, ok := cur.Users[r.username]; ok && oldRU.CancelGroup != nil {
 				oldRU.CancelGroup.Cancel()
 			}
-			onUpstreamChanged(r.username, r.oldUpstreamID)
+			onRotated(r.username, r.oldUpstreamID)
 		}
 	}
 	return nil
