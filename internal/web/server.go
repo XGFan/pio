@@ -17,12 +17,14 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/guofan/pio/internal/auth"
 )
 
 const (
-	cookieName    = "pio_session"
-	sessionTTL    = 24 * time.Hour
-	loginMinDelay = 200 * time.Millisecond
+	cookieName        = "pio_session"
+	sessionTTL        = 24 * time.Hour
+	loginMinDelay     = 200 * time.Millisecond
+	maxLoginBodyBytes = 4096
 
 	// AuthModePassword is the default: the panel issues its own cookie session
 	// after a password challenge (the historical behaviour).
@@ -67,13 +69,18 @@ type Options struct {
 	// query parameter only, so proxy clients can fetch it without a session.
 	// May be nil to disable the public route.
 	SubscriptionHandler http.Handler
-	Logger              *slog.Logger
+	// DenyList tracks per-IP failed authentication attempts and temporarily
+	// bans abusive clients on POST /web/api/login. If nil, New initializes a
+	// fresh default deny-list.
+	DenyList *auth.DenyList
+	Logger   *slog.Logger
 }
 
 // Server is the LAN-facing HTTP server.
 type Server struct {
 	opts     Options
 	sessions *SessionStore
+	denyList *auth.DenyList
 	ln       net.Listener
 	srv      *http.Server
 }
@@ -108,9 +115,14 @@ func New(opts Options) (*Server, error) {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
+	denyList := opts.DenyList
+	if denyList == nil {
+		denyList = auth.New(nil)
+	}
 	return &Server{
 		opts:     opts,
 		sessions: NewSessionStore(sessionTTL),
+		denyList: denyList,
 	}, nil
 }
 
@@ -221,6 +233,10 @@ func (s *Server) loginHandler(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "password login disabled"})
 		return
 	}
+	if s.denyList.IsDenied(r.RemoteAddr) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "too many failed attempts, try again later"})
+		return
+	}
 	start := time.Now()
 	defer func() {
 		// Constant-time floor — even on success — so an attacker can't
@@ -230,14 +246,21 @@ func (s *Server) loginHandler(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
+	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBodyBytes)
 	var body struct {
 		Password string `json:"password"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": "request body too large"})
+			return
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
 		return
 	}
 	if subtle.ConstantTimeCompare([]byte(body.Password), []byte(s.opts.Password)) != 1 {
+		s.denyList.RecordFailure(r.RemoteAddr)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid password"})
 		return
 	}

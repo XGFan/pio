@@ -371,6 +371,7 @@ func runDaemon(ctx context.Context, deps Deps, args []string) int {
 			TrustedHosts:        splitList(os.Getenv("PIO_WEB_TRUSTED_HOSTS")),
 			APIHandler:          apiSrv.Handler(),
 			SubscriptionHandler: apiSrv.SubscriptionHandler(),
+			DenyList:            denyList,
 		})
 		if err != nil {
 			fmt.Fprintf(deps.Stderr, "web: %v\n", err)

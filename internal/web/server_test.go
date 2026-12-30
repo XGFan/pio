@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/guofan/pio/internal/auth"
 )
 
 // stubAPIHandler stands in for api.Server.Handler(). Returns 200 + body so
@@ -965,4 +967,73 @@ func TestCSRF_SameOriginAndNonBrowserAllowed(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLogin_DenyListRateLimitPerIP(t *testing.T) {
+	now := time.Date(2026, 5, 17, 12, 0, 0, 0, time.UTC)
+	dl := auth.New(func() time.Time { return now })
+	srv, err := New(Options{
+		Bind:       "127.0.0.1:0",
+		Password:   "secret",
+		APIHandler: stubAPIHandler(`[]`),
+		DenyList:   dl,
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	h := srv.handler()
+
+	postLogin := func(remoteAddr, password string) *httptest.ResponseRecorder {
+		body, _ := json.Marshal(map[string]string{"password": password})
+		req := httptest.NewRequest(http.MethodPost, "/web/api/login", bytes.NewReader(body))
+		req.RemoteAddr = remoteAddr
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 10 failed attempts from the same IP (different source ports) return 401
+	// and trip the per-IP deny-list.
+	for i := range 10 {
+		rec := postLogin("10.0.0.5:4000"+string(rune('0'+i)), "wrong")
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("attempt %d: got %d, want 401", i+1, rec.Code)
+		}
+	}
+
+	// 11th attempt from the banned IP must be rejected with 429 JSON error,
+	// even if the correct password is supplied.
+	rec := postLogin("10.0.0.5:49999", "secret")
+	assertJSONError(t, rec, http.StatusTooManyRequests)
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == cookieName {
+			t.Fatal("session cookie set for banned IP")
+		}
+	}
+
+	// A different IP is unaffected and can still log in.
+	other := postLogin("10.0.0.6:50000", "secret")
+	if other.Code != http.StatusOK {
+		t.Fatalf("different IP login: got %d, want 200 (body=%q)", other.Code, other.Body.String())
+	}
+
+	// Clearing the shared deny-list immediately unblocks the banned IP.
+	dl.Clear("10.0.0.5")
+	unblocked := postLogin("10.0.0.5:50001", "secret")
+	if unblocked.Code != http.StatusOK {
+		t.Fatalf("cleared IP login: got %d, want 200 (body=%q)", unblocked.Code, unblocked.Body.String())
+	}
+}
+
+func TestLogin_OversizedBodyRejected(t *testing.T) {
+	srv := newTestServer(t, "secret")
+	h := srv.handler()
+
+	oversized := `{"password":"` + strings.Repeat("a", maxLoginBodyBytes+100) + `"}`
+	req := httptest.NewRequest(http.MethodPost, "/web/api/login", strings.NewReader(oversized))
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	assertJSONError(t, rec, http.StatusRequestEntityTooLarge)
 }
