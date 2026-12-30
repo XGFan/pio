@@ -29,8 +29,12 @@ type Hub struct {
 	upgr    websocket.Upgrader
 }
 
-// NewHub wires an empty hub. The Upgrader accepts any Origin because the
-// daemon is loopback-only by default.
+// NewHub wires an empty hub. The Upgrader leaves CheckOrigin unset so
+// gorilla/websocket enforces its default same-origin check: requests without
+// an Origin header (such as native clients and CLI tools) are allowed, while
+// requests with an Origin header must match r.Host. Deployments behind a
+// reverse proxy (such as forward-auth mode) must preserve the original Host
+// header, consistent with TrustedHosts in internal/web/server.go.
 func NewHub(log *slog.Logger) *Hub {
 	if log == nil {
 		log = slog.Default()
@@ -38,7 +42,7 @@ func NewHub(log *slog.Logger) *Hub {
 	return &Hub{
 		clients: map[*websocket.Conn]chan Event{},
 		log:     log,
-		upgr:    websocket.Upgrader{CheckOrigin: func(r *http.Request) bool { return true }},
+		upgr:    websocket.Upgrader{},
 	}
 }
 
