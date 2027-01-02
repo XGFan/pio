@@ -167,7 +167,7 @@ struct ReferencingUser: Codable, Hashable {
     }
 }
 
-struct KeyInUseError: Codable {
+private struct InUseError: Codable {
     let error: String
     let referencingUsers: [ReferencingUser]
 
@@ -209,16 +209,6 @@ enum APIError: Error, LocalizedError {
     }
 }
 
-struct UpstreamInUseError: Codable {
-    let error: String
-    let referencingUsers: [ReferencingUser]
-
-    enum CodingKeys: String, CodingKey {
-        case error
-        case referencingUsers = "referencing_users"
-    }
-}
-
 final class APIClient {
     private let session: URLSession
     private let decoder: JSONDecoder
@@ -247,27 +237,24 @@ final class APIClient {
     func getSettings() async throws -> Settings { try await getJSON("/api/v1/settings") }
 
     func addKey(label: String, apiKey: String) async throws {
-        try await postJSON("/api/v1/keys", body: ["Label": label, "APIKey": apiKey])
+        try await sendJSON("POST", "/api/v1/keys", body: ["Label": label, "APIKey": apiKey])
     }
 
     func deleteKey(id: Int64) async throws {
-        let (data, http) = try await rawRequest("DELETE", "/api/v1/keys/\(id)", body: nil)
-        if http.statusCode == 200 { return }
-        if http.statusCode == 409 {
-            if let err = try? decoder.decode(KeyInUseError.self, from: data) {
-                throw APIError.keyInUse(err.referencingUsers)
-            }
-        }
-        throw APIError.status(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+        try await deleteCheckingInUse(
+            path: "/api/v1/keys/\(id)",
+            successStatus: 200...200,
+            onInUse: APIError.keyInUse
+        )
     }
 
     func syncKey(id: Int64) async throws {
-        try await postJSON("/api/v1/keys/\(id)/sync", body: [String: String]())
+        try await sendJSON("POST", "/api/v1/keys/\(id)/sync", body: [String: String]())
     }
 
     func renameUpstream(id: String, displayName: String) async throws {
         let path = "/api/v1/upstreams/\(id)"
-        try await patchJSON(path, body: ["display_name": displayName])
+        try await sendJSON("PATCH", path, body: ["display_name": displayName])
     }
 
     // MARK: manual proxies
@@ -277,44 +264,23 @@ final class APIClient {
     }
 
     func addManualProxy(_ input: ManualProxyInput) async throws {
-        let data = try encoder.encode(input)
-        let (respData, http) = try await rawRequest("POST", "/api/v1/manual-proxies", body: data)
-        if (200...299).contains(http.statusCode) { return }
-        if http.statusCode == 409 {
-            if let body = try? decoder.decode([String: String].self, from: respData),
-               body["error"] == "manual_name_in_use" {
-                throw APIError.manualNameInUse
-            }
-        }
-        throw APIError.status(http.statusCode, String(data: respData, encoding: .utf8) ?? "")
+        try await saveManualProxy(method: "POST", path: "/api/v1/manual-proxies", body: input)
     }
 
     func updateManualProxy(id: String, _ input: ManualProxyInput) async throws {
-        let data = try encoder.encode(input)
-        let (respData, http) = try await rawRequest("PATCH", "/api/v1/manual-proxies/\(id)", body: data)
-        if (200...299).contains(http.statusCode) { return }
-        if http.statusCode == 409 {
-            if let body = try? decoder.decode([String: String].self, from: respData),
-               body["error"] == "manual_name_in_use" {
-                throw APIError.manualNameInUse
-            }
-        }
-        throw APIError.status(http.statusCode, String(data: respData, encoding: .utf8) ?? "")
+        try await saveManualProxy(method: "PATCH", path: "/api/v1/manual-proxies/\(id)", body: input)
     }
 
     func deleteManualProxy(id: String) async throws {
-        let (data, http) = try await rawRequest("DELETE", "/api/v1/manual-proxies/\(id)", body: nil)
-        if (200...299).contains(http.statusCode) { return }
-        if http.statusCode == 409 {
-            if let err = try? decoder.decode(UpstreamInUseError.self, from: data) {
-                throw APIError.upstreamInUse(err.referencingUsers)
-            }
-        }
-        throw APIError.status(http.statusCode, String(data: data, encoding: .utf8) ?? "")
+        try await deleteCheckingInUse(
+            path: "/api/v1/manual-proxies/\(id)",
+            successStatus: 200...299,
+            onInUse: APIError.upstreamInUse
+        )
     }
 
     func addUser(username: String, password: String) async throws {
-        try await postJSON("/api/v1/users", body: ["Username": username, "Password": password])
+        try await sendJSON("POST", "/api/v1/users", body: ["Username": username, "Password": password])
     }
 
     func setUserMapping(username: String, upstreamId: String?) async throws {
@@ -356,7 +322,7 @@ final class APIClient {
 
     func setUniversalPassword(_ password: String) async throws {
         struct Body: Encodable { let password: String }
-        try await putJSON("/api/v1/settings/universal-password", body: Body(password: password))
+        try await sendJSON("PUT", "/api/v1/settings/universal-password", body: Body(password: password))
     }
 
     func proxyStatus() async throws -> ProxyStatus {
@@ -393,34 +359,46 @@ final class APIClient {
         catch { throw APIError.decoding(error) }
     }
 
-    private func postJSON<B: Encodable>(_ path: String, body: B) async throws {
+    private func sendJSON<B: Encodable>(_ method: String, _ path: String, body: B) async throws {
         let data = try encoder.encode(body)
-        let (_, http) = try await rawRequest("POST", path, body: data)
+        let (_, http) = try await rawRequest(method, path, body: data)
         guard (200...299).contains(http.statusCode) else {
             throw APIError.status(http.statusCode, "")
         }
     }
 
-    private func patchJSON<B: Encodable>(_ path: String, body: B) async throws {
+    private func saveManualProxy(method: String, path: String, body: ManualProxyInput) async throws {
         let data = try encoder.encode(body)
-        let (_, http) = try await rawRequest("PATCH", path, body: data)
-        guard (200...299).contains(http.statusCode) else {
-            throw APIError.status(http.statusCode, "")
+        let (respData, http) = try await rawRequest(method, path, body: data)
+        if (200...299).contains(http.statusCode) { return }
+        if http.statusCode == 409 {
+            if let errBody = try? decoder.decode([String: String].self, from: respData),
+               errBody["error"] == "manual_name_in_use" {
+                throw APIError.manualNameInUse
+            }
         }
+        throw APIError.status(http.statusCode, String(data: respData, encoding: .utf8) ?? "")
+    }
+
+    private func deleteCheckingInUse(
+        path: String,
+        successStatus: ClosedRange<Int>,
+        onInUse: ([ReferencingUser]) -> APIError
+    ) async throws {
+        let (data, http) = try await rawRequest("DELETE", path, body: nil)
+        if successStatus.contains(http.statusCode) { return }
+        if http.statusCode == 409 {
+            if let err = try? decoder.decode(InUseError.self, from: data) {
+                throw onInUse(err.referencingUsers)
+            }
+        }
+        throw APIError.status(http.statusCode, String(data: data, encoding: .utf8) ?? "")
     }
 
     private func patchJSONAny(_ path: String, body: [String: Any?]) async throws {
         let cleaned = body.mapValues { $0 ?? NSNull() }
         let data = try JSONSerialization.data(withJSONObject: cleaned)
         let (_, http) = try await rawRequest("PATCH", path, body: data)
-        guard (200...299).contains(http.statusCode) else {
-            throw APIError.status(http.statusCode, "")
-        }
-    }
-
-    private func putJSON<B: Encodable>(_ path: String, body: B) async throws {
-        let data = try encoder.encode(body)
-        let (_, http) = try await rawRequest("PUT", path, body: data)
         guard (200...299).contains(http.statusCode) else {
             throw APIError.status(http.statusCode, "")
         }
