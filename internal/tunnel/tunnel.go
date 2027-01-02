@@ -1,7 +1,7 @@
 // Package tunnel resolves a (username, password) pair to an upstream proxy,
 // dials the upstream's CONNECT endpoint, and bridges the duplex stream.
 //
-// Phase 2 wires Acquire + DialHTTPUpstream + Bridge against a routing.Core
+// Phase 2 wires Acquire + DialUpstream + Bridge against a routing.Core
 // that was hydrated at boot. Hot-switch teardown (Phase 4) re-uses the
 // per-mapping CancelGroup carried in ResolvedUser.
 package tunnel
@@ -296,14 +296,6 @@ func (m *Manager) DialUpstream(ctx context.Context, upstream *model.UpstreamProx
 	default:
 		return nil, fmt.Errorf("%w: unsupported upstream protocol %q", ErrUpstreamDial, upstream.Protocol)
 	}
-}
-
-// DialHTTPUpstream is preserved for callers and tests that predate the
-// per-protocol dispatch. It is a thin wrapper that always takes the
-// http-CONNECT path, matching the historical behavior of every upstream
-// before manual proxies existed.
-func (m *Manager) DialHTTPUpstream(ctx context.Context, upstream *model.UpstreamProxy, upstreamPassword, target string) (net.Conn, error) {
-	return m.dialViaHTTPConnect(ctx, upstream, upstreamPassword, target)
 }
 
 // Latency-probe target: Google's generate_204 endpoint over plain HTTP. A
