@@ -30,9 +30,75 @@ type ResolvedRule struct {
 // not a hostname or IP literal.
 var ErrInvalidRuleDomain = errors.New("routing: invalid rule domain")
 
+// ErrDuplicateRuleDomain is returned by ValidateUserRules when two inputs
+// normalize to the same domain.
+var ErrDuplicateRuleDomain = errors.New("routing: duplicate rule domain")
+
+// ErrMissingRuleUpstream is returned by ValidateUserRules when a rule has a
+// nil or empty upstream ID.
+var ErrMissingRuleUpstream = errors.New("routing: rule has no upstream")
+
 // ErrUnknownRuleUpstream is returned by SwapUserRules when a rule names an
 // upstream the snapshot doesn't have.
 var ErrUnknownRuleUpstream = errors.New("routing: rule upstream not found")
+
+// RuleInput is a raw per-domain routing rule submitted by a caller before
+// domain normalization and validation.
+type RuleInput struct {
+	Domain          string
+	UpstreamProxyID *string
+}
+
+// RuleValidationError describes a rule input that failed validation. Domain is
+// the raw input for ErrInvalidRuleDomain, and the normalized domain for
+// ErrDuplicateRuleDomain and ErrMissingRuleUpstream.
+type RuleValidationError struct {
+	Domain string
+	Err    error
+}
+
+func (e *RuleValidationError) Error() string {
+	switch e.Err {
+	case ErrInvalidRuleDomain:
+		return fmt.Sprintf("invalid rule domain %q", e.Domain)
+	case ErrDuplicateRuleDomain:
+		return fmt.Sprintf("duplicate rule domain %q", e.Domain)
+	case ErrMissingRuleUpstream:
+		return fmt.Sprintf("rule %q has no upstream", e.Domain)
+	default:
+		return fmt.Sprintf("invalid rule %q: %v", e.Domain, e.Err)
+	}
+}
+
+func (e *RuleValidationError) Unwrap() error { return e.Err }
+
+// ValidateUserRules normalizes each input domain with NormalizeRuleDomain,
+// rejects duplicate normalized domains and missing/empty upstream IDs, and
+// returns the validated rules ready for SwapUserRules.
+func ValidateUserRules(username string, rules []RuleInput) ([]model.UserRule, error) {
+	specs := make([]model.UserRule, 0, len(rules))
+	seen := make(map[string]struct{}, len(rules))
+	for _, rule := range rules {
+		domain, err := NormalizeRuleDomain(rule.Domain)
+		if err != nil {
+			return nil, &RuleValidationError{Domain: rule.Domain, Err: ErrInvalidRuleDomain}
+		}
+		if _, dup := seen[domain]; dup {
+			return nil, &RuleValidationError{Domain: domain, Err: ErrDuplicateRuleDomain}
+		}
+		seen[domain] = struct{}{}
+		if rule.UpstreamProxyID == nil || *rule.UpstreamProxyID == "" {
+			return nil, &RuleValidationError{Domain: domain, Err: ErrMissingRuleUpstream}
+		}
+		upID := *rule.UpstreamProxyID
+		specs = append(specs, model.UserRule{
+			Username:        username,
+			Domain:          domain,
+			UpstreamProxyID: &upID,
+		})
+	}
+	return specs, nil
+}
 
 // NormalizeRuleDomain turns user input into the stored form of a rule domain.
 // It accepts the spellings people paste from other tools for "this domain and
@@ -113,6 +179,22 @@ func (u *ResolvedUser) RouteFor(host string) (upstreamID, rule string, ok bool) 
 		return r.UpstreamID, r.Domain, !r.Broken && r.Upstream != nil
 	}
 	return u.UpstreamID, "", !u.Broken && u.Upstream != nil
+}
+
+// ConnectionRouteChanged reports whether an active connection should be torn
+// down under u's current rules. BIND and UDP always take the default route, so
+// only HTTP and SOCKS5 connections are affected by domain rule changes. A
+// connection is stale when its route is now refused, its upstream changed, or
+// it switched between rule and default routing.
+func (u *ResolvedUser) ConnectionRouteChanged(protocol, target, upstreamID, rule string) bool {
+	if protocol != "http" && protocol != "socks5" {
+		return false
+	}
+	if u == nil {
+		return true
+	}
+	id, newRule, ok := u.RouteFor(TargetHost(target))
+	return !ok || id != upstreamID || (newRule == "") != (rule == "")
 }
 
 // resolveRules resolves stored rules against a set of upstreams. A rule whose

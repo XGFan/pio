@@ -607,24 +607,28 @@ func (s *Server) putUserRules(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid JSON")
 		return
 	}
-	specs := make([]model.UserRule, 0, len(in.Rules))
-	seen := make(map[string]struct{}, len(in.Rules))
-	for _, rule := range in.Rules {
-		domain, err := routing.NormalizeRuleDomain(rule.Domain)
-		if err != nil {
-			writeErr(w, 400, fmt.Sprintf("invalid rule domain %q", rule.Domain))
+	raw := make([]routing.RuleInput, len(in.Rules))
+	for i, rule := range in.Rules {
+		raw[i] = routing.RuleInput{Domain: rule.Domain, UpstreamProxyID: rule.UpstreamProxyID}
+	}
+	specs, err := routing.ValidateUserRules(username, raw)
+	if err != nil {
+		var verr *routing.RuleValidationError
+		if errors.As(err, &verr) {
+			switch {
+			case errors.Is(verr, routing.ErrInvalidRuleDomain):
+				writeErr(w, 400, fmt.Sprintf("invalid rule domain %q", verr.Domain))
+			case errors.Is(verr, routing.ErrDuplicateRuleDomain):
+				writeErr(w, 400, fmt.Sprintf("duplicate rule domain %q", verr.Domain))
+			case errors.Is(verr, routing.ErrMissingRuleUpstream):
+				writeErr(w, 400, fmt.Sprintf("rule %q has no upstream", verr.Domain))
+			default:
+				writeErr(w, 400, verr.Error())
+			}
 			return
 		}
-		if _, dup := seen[domain]; dup {
-			writeErr(w, 400, fmt.Sprintf("duplicate rule domain %q", domain))
-			return
-		}
-		seen[domain] = struct{}{}
-		if rule.UpstreamProxyID == nil || *rule.UpstreamProxyID == "" {
-			writeErr(w, 400, fmt.Sprintf("rule %q has no upstream", domain))
-			return
-		}
-		specs = append(specs, model.UserRule{Username: username, Domain: domain, UpstreamProxyID: rule.UpstreamProxyID})
+		writeErr(w, 400, err.Error())
+		return
 	}
 	_, newUser, err := s.deps.Core.SwapUserRules(r.Context(), username, specs)
 	if err != nil {
@@ -641,11 +645,7 @@ func (s *Server) putUserRules(w http.ResponseWriter, r *http.Request) {
 	// A connection is stale when its route kind (rule vs default) or upstream
 	// differs from what the new rules give it, or it is now refused.
 	closed := s.deps.Registry.CloseWhere(username, func(c registry.Snapshot) bool {
-		if c.Protocol != "http" && c.Protocol != "socks5" {
-			return false
-		}
-		id, rule, ok := newUser.RouteFor(routing.TargetHost(c.Target))
-		return !ok || id != c.UpstreamID || (rule == "") != (c.Rule == "")
+		return newUser.ConnectionRouteChanged(c.Protocol, c.Target, c.UpstreamID, c.Rule)
 	})
 	out := ruleDTOs(specs)
 	s.deps.Hub.Broadcast("rules_changed", map[string]any{

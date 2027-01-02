@@ -624,26 +624,25 @@ func (s *Server) replaceUserRules(ctx context.Context, in *replaceUserRulesInput
 	if s.deps.Core == nil {
 		return nil, apikit.Err(http.StatusInternalServerError, "internal", "Routing core is not configured")
 	}
-	specs := make([]model.UserRule, 0, len(in.Body.Rules))
-	seen := make(map[string]struct{}, len(in.Body.Rules))
-	for _, rule := range in.Body.Rules {
-		domain, err := routing.NormalizeRuleDomain(rule.Domain)
-		if err != nil {
-			return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", fmt.Sprintf("Invalid rule domain %q", rule.Domain))
-		}
-		if _, dup := seen[domain]; dup {
-			return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", fmt.Sprintf("Duplicate rule domain %q", domain))
-		}
-		seen[domain] = struct{}{}
-		if rule.UpstreamProxyID == "" {
-			return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", fmt.Sprintf("Rule %q has no upstream", domain))
-		}
+	raw := make([]routing.RuleInput, len(in.Body.Rules))
+	for i, rule := range in.Body.Rules {
 		upID := rule.UpstreamProxyID
-		specs = append(specs, model.UserRule{
-			Username:        in.Username,
-			Domain:          domain,
-			UpstreamProxyID: &upID,
-		})
+		raw[i] = routing.RuleInput{Domain: rule.Domain, UpstreamProxyID: &upID}
+	}
+	specs, err := routing.ValidateUserRules(in.Username, raw)
+	if err != nil {
+		var verr *routing.RuleValidationError
+		if errors.As(err, &verr) {
+			switch {
+			case errors.Is(verr, routing.ErrInvalidRuleDomain):
+				return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", fmt.Sprintf("Invalid rule domain %q", verr.Domain))
+			case errors.Is(verr, routing.ErrDuplicateRuleDomain):
+				return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", fmt.Sprintf("Duplicate rule domain %q", verr.Domain))
+			case errors.Is(verr, routing.ErrMissingRuleUpstream):
+				return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", fmt.Sprintf("Rule %q has no upstream", verr.Domain))
+			}
+		}
+		return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", err.Error())
 	}
 
 	_, newUser, err := s.deps.Core.SwapUserRules(ctx, in.Username, specs)
@@ -661,11 +660,7 @@ func (s *Server) replaceUserRules(ctx context.Context, in *replaceUserRulesInput
 	closed := 0
 	if s.deps.Registry != nil {
 		closed = s.deps.Registry.CloseWhere(in.Username, func(c registry.Snapshot) bool {
-			if c.Protocol != "http" && c.Protocol != "socks5" {
-				return false
-			}
-			id, rule, ok := newUser.RouteFor(routing.TargetHost(c.Target))
-			return !ok || id != c.UpstreamID || (rule == "") != (c.Rule == "")
+			return newUser.ConnectionRouteChanged(c.Protocol, c.Target, c.UpstreamID, c.Rule)
 		})
 	}
 	out := toUserRules(specs)
