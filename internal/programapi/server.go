@@ -624,25 +624,14 @@ func (s *Server) replaceUserRules(ctx context.Context, in *replaceUserRulesInput
 	if s.deps.Core == nil {
 		return nil, apikit.Err(http.StatusInternalServerError, "internal", "Routing core is not configured")
 	}
-	raw := make([]routing.RuleInput, len(in.Body.Rules))
+	rules := make([]model.UserRule, len(in.Body.Rules))
 	for i, rule := range in.Body.Rules {
-		upID := rule.UpstreamProxyID
-		raw[i] = routing.RuleInput{Domain: rule.Domain, UpstreamProxyID: &upID}
+		rules[i] = model.UserRule{Domain: rule.Domain, UpstreamProxyID: &rule.UpstreamProxyID}
 	}
-	specs, err := routing.ValidateUserRules(in.Username, raw)
+	specs, err := routing.ValidateUserRules(in.Username, rules)
 	if err != nil {
-		var verr *routing.RuleValidationError
-		if errors.As(err, &verr) {
-			switch {
-			case errors.Is(verr, routing.ErrInvalidRuleDomain):
-				return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", fmt.Sprintf("Invalid rule domain %q", verr.Domain))
-			case errors.Is(verr, routing.ErrDuplicateRuleDomain):
-				return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", fmt.Sprintf("Duplicate rule domain %q", verr.Domain))
-			case errors.Is(verr, routing.ErrMissingRuleUpstream):
-				return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", fmt.Sprintf("Rule %q has no upstream", verr.Domain))
-			}
-		}
-		return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", err.Error())
+		msg := err.Error() // this API starts its messages with a capital
+		return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", strings.ToUpper(msg[:1])+msg[1:])
 	}
 
 	_, newUser, err := s.deps.Core.SwapUserRules(ctx, in.Username, specs)

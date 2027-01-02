@@ -8,7 +8,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -605,26 +604,12 @@ func (s *Server) putUserRules(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid JSON")
 		return
 	}
-	raw := make([]routing.RuleInput, len(in.Rules))
+	rules := make([]model.UserRule, len(in.Rules))
 	for i, rule := range in.Rules {
-		raw[i] = routing.RuleInput{Domain: rule.Domain, UpstreamProxyID: rule.UpstreamProxyID}
+		rules[i] = model.UserRule{Domain: rule.Domain, UpstreamProxyID: rule.UpstreamProxyID}
 	}
-	specs, err := routing.ValidateUserRules(username, raw)
+	specs, err := routing.ValidateUserRules(username, rules)
 	if err != nil {
-		var verr *routing.RuleValidationError
-		if errors.As(err, &verr) {
-			switch {
-			case errors.Is(verr, routing.ErrInvalidRuleDomain):
-				writeErr(w, 400, fmt.Sprintf("invalid rule domain %q", verr.Domain))
-			case errors.Is(verr, routing.ErrDuplicateRuleDomain):
-				writeErr(w, 400, fmt.Sprintf("duplicate rule domain %q", verr.Domain))
-			case errors.Is(verr, routing.ErrMissingRuleUpstream):
-				writeErr(w, 400, fmt.Sprintf("rule %q has no upstream", verr.Domain))
-			default:
-				writeErr(w, 400, verr.Error())
-			}
-			return
-		}
 		writeErr(w, 400, err.Error())
 		return
 	}
