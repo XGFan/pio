@@ -624,26 +624,14 @@ func (s *Server) replaceUserRules(ctx context.Context, in *replaceUserRulesInput
 	if s.deps.Core == nil {
 		return nil, apikit.Err(http.StatusInternalServerError, "internal", "Routing core is not configured")
 	}
-	specs := make([]model.UserRule, 0, len(in.Body.Rules))
-	seen := make(map[string]struct{}, len(in.Body.Rules))
-	for _, rule := range in.Body.Rules {
-		domain, err := routing.NormalizeRuleDomain(rule.Domain)
-		if err != nil {
-			return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", fmt.Sprintf("Invalid rule domain %q", rule.Domain))
-		}
-		if _, dup := seen[domain]; dup {
-			return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", fmt.Sprintf("Duplicate rule domain %q", domain))
-		}
-		seen[domain] = struct{}{}
-		if rule.UpstreamProxyID == "" {
-			return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", fmt.Sprintf("Rule %q has no upstream", domain))
-		}
-		upID := rule.UpstreamProxyID
-		specs = append(specs, model.UserRule{
-			Username:        in.Username,
-			Domain:          domain,
-			UpstreamProxyID: &upID,
-		})
+	rules := make([]model.UserRule, len(in.Body.Rules))
+	for i, rule := range in.Body.Rules {
+		rules[i] = model.UserRule{Domain: rule.Domain, UpstreamProxyID: &rule.UpstreamProxyID}
+	}
+	specs, err := routing.ValidateUserRules(in.Username, rules)
+	if err != nil {
+		msg := err.Error() // this API starts its messages with a capital
+		return nil, apikit.Err(http.StatusUnprocessableEntity, "invalid_request", strings.ToUpper(msg[:1])+msg[1:])
 	}
 
 	_, newUser, err := s.deps.Core.SwapUserRules(ctx, in.Username, specs)
@@ -661,11 +649,7 @@ func (s *Server) replaceUserRules(ctx context.Context, in *replaceUserRulesInput
 	closed := 0
 	if s.deps.Registry != nil {
 		closed = s.deps.Registry.CloseWhere(in.Username, func(c registry.Snapshot) bool {
-			if c.Protocol != "http" && c.Protocol != "socks5" {
-				return false
-			}
-			id, rule, ok := newUser.RouteFor(routing.TargetHost(c.Target))
-			return !ok || id != c.UpstreamID || (rule == "") != (c.Rule == "")
+			return newUser.ConnectionRouteChanged(c.Protocol, c.Target, c.UpstreamID, c.Rule)
 		})
 	}
 	out := toUserRules(specs)

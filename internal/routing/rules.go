@@ -34,6 +34,29 @@ var ErrInvalidRuleDomain = errors.New("routing: invalid rule domain")
 // upstream the snapshot doesn't have.
 var ErrUnknownRuleUpstream = errors.New("routing: rule upstream not found")
 
+// ValidateUserRules returns rules as they are stored for username: domains
+// normalized, each with an upstream and none repeated. The error text names the
+// offending rule and is shown to API callers as is.
+func ValidateUserRules(username string, rules []model.UserRule) ([]model.UserRule, error) {
+	specs := make([]model.UserRule, 0, len(rules))
+	seen := make(map[string]struct{}, len(rules))
+	for _, rule := range rules {
+		domain, err := NormalizeRuleDomain(rule.Domain)
+		if err != nil {
+			return nil, fmt.Errorf("invalid rule domain %q", rule.Domain)
+		}
+		if _, dup := seen[domain]; dup {
+			return nil, fmt.Errorf("duplicate rule domain %q", domain)
+		}
+		seen[domain] = struct{}{}
+		if rule.UpstreamProxyID == nil || *rule.UpstreamProxyID == "" {
+			return nil, fmt.Errorf("rule %q has no upstream", domain)
+		}
+		specs = append(specs, model.UserRule{Username: username, Domain: domain, UpstreamProxyID: rule.UpstreamProxyID})
+	}
+	return specs, nil
+}
+
 // NormalizeRuleDomain turns user input into the stored form of a rule domain.
 // It accepts the spellings people paste from other tools for "this domain and
 // its subdomains" ("+.example.com", "*.example.com", ".example.com") and
@@ -113,6 +136,19 @@ func (u *ResolvedUser) RouteFor(host string) (upstreamID, rule string, ok bool) 
 		return r.UpstreamID, r.Domain, !r.Broken && r.Upstream != nil
 	}
 	return u.UpstreamID, "", !u.Broken && u.Upstream != nil
+}
+
+// ConnectionRouteChanged reports whether an active connection should be torn
+// down under u's current rules. BIND and UDP always take the default route, so
+// only HTTP and SOCKS5 connections are affected by domain rule changes. A
+// connection is stale when its route is now refused, its upstream changed, or
+// it switched between rule and default routing.
+func (u *ResolvedUser) ConnectionRouteChanged(protocol, target, upstreamID, rule string) bool {
+	if protocol != "http" && protocol != "socks5" {
+		return false
+	}
+	id, newRule, ok := u.RouteFor(TargetHost(target))
+	return !ok || id != upstreamID || (newRule == "") != (rule == "")
 }
 
 // resolveRules resolves stored rules against a set of upstreams. A rule whose
