@@ -21,7 +21,6 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/guofan/pio/internal/auth"
@@ -43,12 +42,11 @@ import (
 // is Registered before Bridge starts and Deregistered after it returns,
 // so Phase 4's hot-switch can force-close them via the registry.
 type HTTPProxy struct {
-	bindAddr string
-	mgr      *tunnel.Manager
-	reg      *registry.ConnectionRegistry
-	deny     *auth.DenyList
-	log      *slog.Logger
-	ln       net.Listener
+	tcpAcceptor
+	mgr  *tunnel.Manager
+	reg  *registry.ConnectionRegistry
+	deny *auth.DenyList
+	log  *slog.Logger
 	// bound, when set, is the local user every connection is served as: no
 	// Proxy-Authorization is required (see UnifiedProxy.SetBoundUser).
 	bound string
@@ -61,71 +59,19 @@ func NewHTTPProxy(bindAddr string, mgr *tunnel.Manager, reg *registry.Connection
 	if log == nil {
 		log = slog.Default()
 	}
-	return &HTTPProxy{bindAddr: bindAddr, mgr: mgr, reg: reg, deny: deny, log: log}
-}
-
-// Bind opens the TCP listener but does not start accepting. Safe to call
-// once; subsequent calls error out.
-func (p *HTTPProxy) Bind() error {
-	if p.ln != nil {
-		return fmt.Errorf("http proxy already bound to %s", p.ln.Addr())
+	return &HTTPProxy{
+		tcpAcceptor: tcpAcceptor{label: "http", bindAddr: bindAddr},
+		mgr:         mgr,
+		reg:         reg,
+		deny:        deny,
+		log:         log,
 	}
-	ln, err := net.Listen("tcp", p.bindAddr)
-	if err != nil {
-		return fmt.Errorf("http listener bind %s: %w", p.bindAddr, err)
-	}
-	p.ln = ln
-	return nil
-}
-
-// Addr returns the bound address. Returns the configured bindAddr until
-// Bind succeeds.
-func (p *HTTPProxy) Addr() string {
-	if p.ln == nil {
-		return p.bindAddr
-	}
-	return p.ln.Addr().String()
 }
 
 // Serve runs the accept loop until ctx is cancelled or the listener is
 // closed. Returns nil for normal shutdown.
 func (p *HTTPProxy) Serve(ctx context.Context) error {
-	if p.ln == nil {
-		return fmt.Errorf("http proxy: Serve called before Bind")
-	}
-	stopped := make(chan struct{})
-	defer close(stopped)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = p.ln.Close()
-		case <-stopped:
-		}
-	}()
-
-	var wg sync.WaitGroup
-	for {
-		conn, err := p.ln.Accept()
-		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				wg.Wait()
-				return nil
-			}
-			wg.Wait()
-			return fmt.Errorf("accept: %w", err)
-		}
-		wg.Go(func() {
-			p.handleConn(ctx, conn)
-		})
-	}
-}
-
-// Close stops accepting new connections; in-flight handlers continue.
-func (p *HTTPProxy) Close() error {
-	if p.ln != nil {
-		return p.ln.Close()
-	}
-	return nil
+	return p.serve(ctx, p.handleConn, nil)
 }
 
 // handleConn reads the first request, authenticates, then dispatches.

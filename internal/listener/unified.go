@@ -3,12 +3,9 @@ package listener
 import (
 	"bytes"
 	"context"
-	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
-	"sync"
 	"time"
 
 	"github.com/guofan/pio/internal/auth"
@@ -46,12 +43,11 @@ var handshakeTimeout = 10 * time.Second
 // HTTPProxy / SOCKS5Proxy per-connection handlers, constructed unbound purely
 // for their handleConn methods.
 type UnifiedProxy struct {
-	bindAddr string
-	httpH    *HTTPProxy
-	socksH   *SOCKS5Proxy
-	deny     *auth.DenyList
-	log      *slog.Logger
-	ln       net.Listener
+	tcpAcceptor
+	httpH  *HTTPProxy
+	socksH *SOCKS5Proxy
+	deny   *auth.DenyList
+	log    *slog.Logger
 }
 
 // NewUnifiedProxy returns an unbound proxy. Call Bind then Serve. reg + deny
@@ -62,11 +58,11 @@ func NewUnifiedProxy(bindAddr string, mgr *tunnel.Manager, reg *registry.Connect
 		log = slog.Default()
 	}
 	return &UnifiedProxy{
-		bindAddr: bindAddr,
-		httpH:    NewHTTPProxy(bindAddr, mgr, reg, deny, log),
-		socksH:   NewSOCKS5Proxy(bindAddr, mgr, reg, deny, log),
-		deny:     deny,
-		log:      log,
+		tcpAcceptor: tcpAcceptor{label: "unified", bindAddr: bindAddr},
+		httpH:       NewHTTPProxy(bindAddr, mgr, reg, deny, log),
+		socksH:      NewSOCKS5Proxy(bindAddr, mgr, reg, deny, log),
+		deny:        deny,
+		log:         log,
 	}
 }
 
@@ -85,66 +81,9 @@ func (p *UnifiedProxy) SetBoundUser(username string) {
 // advertised. Call before Serve.
 func (p *UnifiedProxy) SetUDPConfig(c UDPConfig) { p.socksH.SetUDPConfig(c) }
 
-// Bind opens the TCP listener but does not start accepting.
-func (p *UnifiedProxy) Bind() error {
-	if p.ln != nil {
-		return fmt.Errorf("unified proxy already bound to %s", p.ln.Addr())
-	}
-	ln, err := net.Listen("tcp", p.bindAddr)
-	if err != nil {
-		return fmt.Errorf("unified listener bind %s: %w", p.bindAddr, err)
-	}
-	p.ln = ln
-	return nil
-}
-
-// Addr returns the bound address (or the configured bindAddr if not yet bound).
-func (p *UnifiedProxy) Addr() string {
-	if p.ln == nil {
-		return p.bindAddr
-	}
-	return p.ln.Addr().String()
-}
-
 // Serve runs the accept loop until ctx is cancelled or the listener closes.
 func (p *UnifiedProxy) Serve(ctx context.Context) error {
-	if p.ln == nil {
-		return fmt.Errorf("unified proxy: Serve called before Bind")
-	}
-	defer p.socksH.hub.close() // runs after the handlers below have returned
-	stopped := make(chan struct{})
-	defer close(stopped)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = p.ln.Close()
-		case <-stopped:
-		}
-	}()
-
-	var wg sync.WaitGroup
-	for {
-		conn, err := p.ln.Accept()
-		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				wg.Wait()
-				return nil
-			}
-			wg.Wait()
-			return fmt.Errorf("accept: %w", err)
-		}
-		wg.Go(func() {
-			p.handleConn(ctx, conn)
-		})
-	}
-}
-
-// Close stops accepting new connections; in-flight handlers continue.
-func (p *UnifiedProxy) Close() error {
-	if p.ln != nil {
-		return p.ln.Close()
-	}
-	return nil
+	return p.serve(ctx, p.handleConn, p.socksH.hub.close)
 }
 
 // handleConn applies the deny gate, sniffs the first byte, and dispatches to

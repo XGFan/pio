@@ -4,13 +4,11 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/guofan/pio/internal/auth"
@@ -49,14 +47,13 @@ const (
 // ATYP/CMD matrix and "never resolve domain locally" rule are explicit
 // in this file.
 type SOCKS5Proxy struct {
-	bindAddr string
-	mgr      *tunnel.Manager
-	reg      *registry.ConnectionRegistry
-	deny     *auth.DenyList
-	log      *slog.Logger
-	ln       net.Listener
-	udp      UDPConfig
-	hub      udpHub
+	tcpAcceptor
+	mgr  *tunnel.Manager
+	reg  *registry.ConnectionRegistry
+	deny *auth.DenyList
+	log  *slog.Logger
+	udp  UDPConfig
+	hub  udpHub
 	// bound, when set, is the local user every connection is served as: the
 	// client may skip authentication (see UnifiedProxy.SetBoundUser).
 	bound string
@@ -73,69 +70,18 @@ func NewSOCKS5Proxy(bindAddr string, mgr *tunnel.Manager, reg *registry.Connecti
 	if log == nil {
 		log = slog.Default()
 	}
-	return &SOCKS5Proxy{bindAddr: bindAddr, mgr: mgr, reg: reg, deny: deny, log: log}
-}
-
-// Bind opens the TCP listener but does not start accepting.
-func (p *SOCKS5Proxy) Bind() error {
-	if p.ln != nil {
-		return fmt.Errorf("socks5 proxy already bound to %s", p.ln.Addr())
+	return &SOCKS5Proxy{
+		tcpAcceptor: tcpAcceptor{label: "socks5", bindAddr: bindAddr},
+		mgr:         mgr,
+		reg:         reg,
+		deny:        deny,
+		log:         log,
 	}
-	ln, err := net.Listen("tcp", p.bindAddr)
-	if err != nil {
-		return fmt.Errorf("socks5 listener bind %s: %w", p.bindAddr, err)
-	}
-	p.ln = ln
-	return nil
-}
-
-// Addr returns the bound address (or the configured bindAddr if not yet bound).
-func (p *SOCKS5Proxy) Addr() string {
-	if p.ln == nil {
-		return p.bindAddr
-	}
-	return p.ln.Addr().String()
 }
 
 // Serve runs the accept loop until ctx is cancelled.
 func (p *SOCKS5Proxy) Serve(ctx context.Context) error {
-	if p.ln == nil {
-		return fmt.Errorf("socks5 proxy: Serve called before Bind")
-	}
-	defer p.hub.close() // runs after the handlers below have returned
-	stopped := make(chan struct{})
-	defer close(stopped)
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = p.ln.Close()
-		case <-stopped:
-		}
-	}()
-
-	var wg sync.WaitGroup
-	for {
-		conn, err := p.ln.Accept()
-		if err != nil {
-			if errors.Is(err, net.ErrClosed) {
-				wg.Wait()
-				return nil
-			}
-			wg.Wait()
-			return fmt.Errorf("accept: %w", err)
-		}
-		wg.Go(func() {
-			p.handleConn(ctx, conn)
-		})
-	}
-}
-
-// Close stops accepting new connections; in-flight handlers continue.
-func (p *SOCKS5Proxy) Close() error {
-	if p.ln != nil {
-		return p.ln.Close()
-	}
-	return nil
+	return p.serve(ctx, p.handleConn, p.hub.close)
 }
 
 func (p *SOCKS5Proxy) handleConn(ctx context.Context, conn net.Conn) {
