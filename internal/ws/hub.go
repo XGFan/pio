@@ -5,7 +5,6 @@
 package ws
 
 import (
-	"encoding/json"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -104,15 +103,6 @@ func (h *Hub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-}
-
-// ServeHTTPFunc is the http.HandlerFunc-shaped adapter.
-func (h *Hub) ServeHTTPFunc() http.HandlerFunc { return h.ServeHTTP }
-
-// EncodeJSON returns the event marshaled to bytes; useful in tests.
-func EncodeJSON(eventType string, data map[string]any) []byte {
-	b, _ := json.Marshal(Event{Type: eventType, Data: data, At: time.Now().UTC()})
-	return b
 }
 
 // Close shuts down all subscribers. Future Broadcast calls become no-ops.

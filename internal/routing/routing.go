@@ -149,18 +149,6 @@ func NewCore(db *sql.DB, masterKey []byte) *Core {
 	return &Core{db: db, masterKey: masterKey}
 }
 
-// DB returns the *sql.DB the core was built with. Phase 4's mapping-change
-// workflow uses it to begin transactions under mappingChangeMu.
-func (c *Core) DB() *sql.DB { return c.db }
-
-// MasterKey returns the master key. Phase 4 uses it for re-encryption
-// during mapping changes; Phase 5 uses it for user-password-reveal.
-func (c *Core) MasterKey() []byte { return c.masterKey }
-
-// MappingChangeMu exposes the workflow lock so Phase 4's swap workflow
-// can serialize mapping changes. The reader path never touches this.
-func (c *Core) MappingChangeMu() *sync.Mutex { return &c.mappingChangeMu }
-
 // Snapshot returns the current *RoutingState. The returned pointer is
 // immutable; callers must not mutate any field reachable from it.
 //
