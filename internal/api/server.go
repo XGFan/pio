@@ -15,12 +15,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/guofan/pio/internal/auth"
-	"github.com/guofan/pio/internal/crypto"
 	"github.com/guofan/pio/internal/model"
 	"github.com/guofan/pio/internal/registry"
 	"github.com/guofan/pio/internal/repo"
@@ -975,23 +973,3 @@ func (s *Server) shutdown(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 }
-
-// shutdownGuard prevents repeated POST /api/v1/shutdown spam.
-var shutdownGuard atomic.Bool
-
-// ensureDataDir creates the data dir if it doesn't exist.
-func ensureDataDir(p string) error {
-	if p == "" {
-		return nil
-	}
-	return os.MkdirAll(p, 0o700)
-}
-
-// AADForUpstream is the AAD constant for upstream-password encryption,
-// re-exported for the few places api needs to decrypt (currently none).
-func AADForUpstream() []byte {
-	return crypto.ColumnAAD("upstream_proxies.encrypted_password")
-}
-
-// Local helper to silence a noisy import in some builds.
-var _ = fmt.Sprintf
